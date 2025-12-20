@@ -960,6 +960,8 @@ class SocialMediaCrawler:
 
 
 def interactive_mode():
+    register_all_collectors()
+    
     logger.info("="*60)
     logger.info("通用社群媒體資料收集系統 - 互動式測試")
     logger.info("="*60)
@@ -979,6 +981,10 @@ def interactive_mode():
     
     if mode_choice == 1:
         supported_platforms = CollectorFactory.get_supported_platforms()
+        if not supported_platforms:
+            logger.error("目前沒有支援的平台")
+            return
+        
         logger.info("\n支援的平台:")
         for i, platform in enumerate(supported_platforms, 1):
             logger.info(f"  {i}. {platform.upper()}")
@@ -1167,6 +1173,13 @@ def main():
 
     if not os.path.isabs(args.accounts_file):
         args.accounts_file = os.path.join(script_dir, args.accounts_file)
+    
+    # 自動推斷模式：如果提供了 --platform 和 --username，自動設為 single 模式
+    if args.mode == 'interactive' and args.platform and args.username:
+        args.mode = 'single'
+    # 如果提供了 --platform 和 --hashtag，自動設為 hashtag 模式
+    elif args.mode == 'interactive' and args.platform and args.hashtag:
+        args.mode = 'hashtag'
     
     # 決定是否需要使用文件鎖（daily、batch、all 模式需要，避免排程重複執行）
     use_lock = args.mode in ['daily', 'batch', 'all']
