@@ -106,6 +106,25 @@ class DatabaseManager:
             posts_data.append(post_dict)
         
         df = pd.DataFrame(posts_data)
+        
+        # 根據 platform + post_id 去重
+        original_count = len(df)
+        df = df.drop_duplicates(
+            subset=['platform', 'post_id'],
+            keep='last'
+        )
+        deduplicated_count = len(df)
+        
+        if original_count > deduplicated_count:
+            logger.info(
+                f"去除了 {original_count - deduplicated_count} 筆重複的貼文 "
+                f"(原始: {original_count}, 去重後: {deduplicated_count})"
+            )
+        
+        if len(df) == 0:
+            logger.info("去重後沒有需要儲存的貼文")
+            return
+        
         self._update_table(
             df=df,
             table_name='social_posts',
@@ -113,7 +132,7 @@ class DatabaseManager:
             primary_keys=['platform', 'post_id']
         )
         
-        logger.info(f"已儲存 {len(posts)} 筆貼文")
+        logger.info(f"已儲存 {len(df)} 筆貼文")
     
     def save_stories(self, stories: List[SocialPost]):
         """

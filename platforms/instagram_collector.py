@@ -516,19 +516,96 @@ class InstagramCollector(ApifyBasedCollector):
     def _parse_story(self, raw: Dict[str, Any]) -> Optional[SocialPost]:
         """解析限時動態資料"""
         try:
-            # 新格式檢查：必須有 media_url
+            # 檢查新格式：有 story_id 和 image_url/video_url
+            story_id = raw.get('story_id')
+            image_url = raw.get('image_url')
+            video_url = raw.get('video_url')
+            
+            if not story_id:
+                # 嘗試舊格式或其他格式
+                media_url = raw.get('media_url')
+                if media_url:
+                    # 舊的新格式（有 media_url）
+                    return self._parse_story_media_url_format(raw)
+                else:
+                    # 最舊格式
+                    return self._parse_story_old_format(raw)
+            
+            # 新格式：有 story_id, image_url/video_url, taken_at_date
+            raw_data_json = json.dumps(raw, ensure_ascii=False)
+            
+            username = raw.get('username', self.username)
+            user_id = raw.get('user_id') or ''
+            
+            # 解析時間戳記（ISO 格式字串）
+            taken_at_date = raw.get('taken_at_date')
+            if taken_at_date:
+                try:
+                    created_at = datetime.datetime.fromisoformat(taken_at_date.replace('Z', '+00:00'))
+                    expires_at = created_at + datetime.timedelta(days=1)
+                except Exception:
+                    created_at = None
+                    expires_at = None
+            else:
+                created_at = None
+                expires_at = None
+            
+            story = SocialPost(
+                platform=PlatformType.INSTAGRAM,
+                post_id=str(story_id),
+                content_type=ContentType.STORY,
+                author_id=str(user_id),
+                author_username=username,
+                created_at=created_at,
+                expires_at=expires_at,
+                raw_data=raw_data_json
+            )
+            
+            # 判斷媒體類型並設定媒體項目
+            media_type = raw.get('media_type', '').lower()
+            has_audio = raw.get('has_audio', False)
+            original_width = raw.get('original_width')
+            original_height = raw.get('original_height')
+            
+            if video_url or media_type == 'video' or has_audio:
+                story.media_items.append(MediaItem(
+                    media_type=MediaType.VIDEO,
+                    url=video_url or '',
+                    width=original_width,
+                    height=original_height,
+                    has_audio=has_audio
+                ))
+            elif image_url or media_type == 'image':
+                story.media_items.append(MediaItem(
+                    media_type=MediaType.IMAGE,
+                    url=image_url or '',
+                    width=original_width,
+                    height=original_height
+                ))
+            else:
+                # 如果都沒有，返回 None
+                return None
+            
+            return story
+
+        except Exception as e:
+            print(f"[Instagram] 解析限時動態失敗: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+    
+    def _parse_story_media_url_format(self, raw: Dict[str, Any]) -> Optional[SocialPost]:
+        """解析限時動態資料（有 media_url 的格式）"""
+        try:
             media_url = raw.get('media_url')
             if not media_url:
-                # 嘗試舊格式
-                return self._parse_story_old_format(raw)
+                return None
 
             raw_data_json = json.dumps(raw, ensure_ascii=False)
 
-            # 新格式欄位
             username = raw.get('username', self.username)
             user_id = raw.get('user_id') or ''
 
-            # 解析時間戳記（ISO 格式字串）
             timestamp_str = raw.get('timestamp')
             if timestamp_str:
                 try:
@@ -541,7 +618,6 @@ class InstagramCollector(ApifyBasedCollector):
                 created_at = None
                 expires_at = None
 
-            # 生成 story_id（新格式沒有 pk，使用 URL hash 或時間戳）
             import hashlib
             story_id = hashlib.md5(media_url.encode()).hexdigest()[:16]
 
@@ -556,12 +632,10 @@ class InstagramCollector(ApifyBasedCollector):
                 raw_data=raw_data_json
             )
 
-            # 判斷媒體類型
             has_audio = raw.get('has_audio', False)
             duration = raw.get('duration', 0)
             thumbnail_url = raw.get('thumbnail_url')
 
-            # 根據 has_audio 或 URL 判斷是影片還是圖片
             is_video = has_audio or duration > 0 or '.mp4' in media_url.lower()
 
             if is_video:
@@ -581,9 +655,7 @@ class InstagramCollector(ApifyBasedCollector):
             return story
 
         except Exception as e:
-            print(f"[Instagram] 解析限時動態失敗: {e}")
-            import traceback
-            traceback.print_exc()
+            print(f"[Instagram] 解析限時動態失敗（media_url 格式）: {e}")
             return None
 
     def _parse_story_old_format(self, raw: Dict[str, Any]) -> Optional[SocialPost]:
