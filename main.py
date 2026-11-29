@@ -4,6 +4,14 @@
 """
 import sys
 import os
+
+# Windows 主控台預設 cp950，遇到 ✓ ℹ ✗ 等符號會 UnicodeEncodeError，統一改用 UTF-8
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 import time
 import random
 import pandas as pd

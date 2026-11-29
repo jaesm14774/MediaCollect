@@ -344,7 +344,21 @@ class ApifyBasedCollector(BaseSocialMediaCollector):
                 self.apify_client.dataset(run["defaultDatasetId"]).iterate_items()
             )
             
-            if len(items) == 0:
+            error_items = [
+                item for item in items
+                if isinstance(item, dict)
+                and (item.get("error") or item.get("errorCode") or item.get("type") == "error")
+            ]
+
+            if error_items:
+                first_error = error_items[0]
+                error_code = first_error.get("error") or first_error.get("errorCode") or first_error.get("type")
+                error_detail = first_error.get("errorDescription") or first_error.get("errorMessage") or ""
+                logger.warning(
+                    f"  [Apify] 資料集包含 {len(error_items)}/{len(items)} 筆錯誤資料"
+                    f"（{error_code}: {error_detail}）"
+                )
+            elif len(items) == 0:
                 logger.info(f"  [Apify] 執行完成，但無符合條件的資料（可能是正常情況）")
             else:
                 logger.info(f"  [Apify] 成功取得 {len(items)} 筆資料")

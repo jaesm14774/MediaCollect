@@ -49,6 +49,7 @@ class InstagramCollector(ApifyBasedCollector):
             platform=PlatformType.INSTAGRAM
         )
         self.downloader = MediaDownloader()
+        self._post_fetch_error: Optional[str] = None
     
     def fetch_user_profile(self) -> Optional[PlatformUser]:
         """抓取使用者基本資料"""
@@ -97,18 +98,44 @@ class InstagramCollector(ApifyBasedCollector):
             traceback.print_exc()
             return None
     
-    def fetch_posts(self, limit: int = 50) -> List[SocialPost]:
+    def fetch_posts(
+        self,
+        limit: int = 50,
+        only_posts_newer_than: Optional[str] = None,
+        only_posts_older_than: Optional[str] = None
+    ) -> List[SocialPost]:
         """抓取使用者貼文"""
+        self._post_fetch_error = None
         try:
             run_input = {
                 "username": [self.username],
                 "resultsLimit": limit,
                 "addParentData": True,
                 "skipPinnedPosts": True,
-                "onlyPostsNewerThan": "7 day"
             }
+            if only_posts_newer_than:
+                run_input["onlyPostsNewerThan"] = only_posts_newer_than
+            elif only_posts_older_than is None:
+                run_input["onlyPostsNewerThan"] = "7 day"
+            if only_posts_older_than:
+                run_input["onlyPostsOlderThan"] = only_posts_older_than
             
             items = self.call_apify_actor(self.POST_SCRAPER, run_input)
+
+            error_items = [
+                item for item in items
+                if isinstance(item, dict)
+                and (item.get('error') or item.get('errorCode') or item.get('type') == 'error')
+            ]
+            if error_items:
+                first_error = error_items[0]
+                error_code = first_error.get('error') or first_error.get('errorCode') or first_error.get('type')
+                error_detail = first_error.get('errorDescription') or first_error.get('errorMessage') or ''
+                self._post_fetch_error = (
+                    f"Instagram 貼文 Actor 回傳錯誤 {error_code}: {error_detail}"
+                )
+                print(f"  [Instagram] ✗ {self._post_fetch_error}")
+                items = [item for item in items if item not in error_items]
             
             if not items:
                 print(f"  [Instagram] ℹ 未取得貼文資料（可能原因：無新貼文、帳號私密、網路錯誤）")
@@ -122,6 +149,9 @@ class InstagramCollector(ApifyBasedCollector):
             
             if len(posts) == 0 and len(items) > 0:
                 print(f"  [Instagram] ⚠ 取得了 {len(items)} 筆原始資料，但解析後無有效貼文")
+                self._post_fetch_error = self._post_fetch_error or (
+                    f"Instagram 貼文 Actor 回傳 {len(items)} 筆資料，但沒有一筆能解析成貼文"
+                )
             
             return posts
         
@@ -267,8 +297,19 @@ class InstagramCollector(ApifyBasedCollector):
             print(f"  ✓ 使用者資料: {user.display_name or user.username}")
             
             print(f"[{self.platform.value}] 開始抓取貼文（限制: {post_limit} 筆）...")
-            posts = self.fetch_posts(limit=post_limit)
-            print(f"  ✓ 成功抓取 {len(posts)} 筆貼文")
+            import inspect
+            fetch_posts_signature = inspect.signature(self.fetch_posts)
+            fetch_posts_params = fetch_posts_signature.parameters
+            fetch_posts_kwargs = {'limit': post_limit}
+            if 'only_posts_newer_than' in fetch_posts_params and posts_newer_than:
+                fetch_posts_kwargs['only_posts_newer_than'] = posts_newer_than
+            if 'only_posts_older_than' in fetch_posts_params and posts_older_than:
+                fetch_posts_kwargs['only_posts_older_than'] = posts_older_than
+            posts = self.fetch_posts(**fetch_posts_kwargs)
+            if self._post_fetch_error:
+                print(f"  ⚠ 貼文抓取有錯誤；目前取得 {len(posts)} 筆貼文")
+            else:
+                print(f"  ✓ 成功抓取 {len(posts)} 筆貼文")
             
             # 收集 Reels
             reels = []
@@ -305,6 +346,7 @@ class InstagramCollector(ApifyBasedCollector):
                 user=user,
                 posts=posts,
                 stories=stories,
+                error_message=self._post_fetch_error,
                 started_at=started_at,
                 finished_at=finished_at,
                 duration_seconds=duration
@@ -355,9 +397,10 @@ class InstagramCollector(ApifyBasedCollector):
     
     def download_media(self, post: SocialPost, save_dir: str) -> bool:
         try:
+            # 與其他平台一致，媒體直接放在帳號目錄中。
             user_dir = os.path.join(save_dir, self.username)
             os.makedirs(user_dir, exist_ok=True)
-            
+
             success_count = 0
             for index, media in enumerate(post.media_items):
                 ext = 'mp4' if media.media_type == MediaType.VIDEO else 'jpg'
@@ -516,39 +559,49 @@ class InstagramCollector(ApifyBasedCollector):
     def _parse_story(self, raw: Dict[str, Any]) -> Optional[SocialPost]:
         """解析限時動態資料"""
         try:
-            # 檢查新格式：有 story_id 和 image_url/video_url
-            story_id = raw.get('story_id')
-            image_url = raw.get('image_url')
-            video_url = raw.get('video_url')
+            # 檢查新格式：支援 snake_case and camelCase
+            story_id = raw.get('story_id') or raw.get('storyId')
+            image_url = raw.get('image_url') or raw.get('imageUrl')
+            video_url = raw.get('video_url') or raw.get('videoUrl')
             
             if not story_id:
-                # 嘗試舊格式或其他格式
-                media_url = raw.get('media_url')
+                # Apify 新扁平格式：可能只有 imageUrl / videoUrl，無 storyId、media_url、pk
+                media_url = (
+                    raw.get('media_url')
+                    or raw.get('mediaUrl')
+                    or (raw.get('video_url') or raw.get('videoUrl') or '').strip()
+                    or (raw.get('image_url') or raw.get('imageUrl') or '').strip()
+                )
                 if media_url:
-                    # 舊的新格式（有 media_url）
                     return self._parse_story_media_url_format(raw)
-                else:
-                    # 最舊格式
-                    return self._parse_story_old_format(raw)
+                return self._parse_story_old_format(raw)
             
-            # 新格式：有 story_id, image_url/video_url, taken_at_date
+            # 優先處理有 story_id 的格式
             raw_data_json = json.dumps(raw, ensure_ascii=False)
             
             username = raw.get('username', self.username)
-            user_id = raw.get('user_id') or ''
+            user_id = raw.get('user_id') or raw.get('userId') or ''
             
-            # 解析時間戳記（ISO 格式字串）
-            taken_at_date = raw.get('taken_at_date')
+            # 解析時間戳記（支援 ISO 格式字串或 Unix timestamp）
+            taken_at_date = raw.get('taken_at_date') or raw.get('takenAtISO')
+            taken_at = raw.get('takenAt')
+            
+            created_at = None
             if taken_at_date:
                 try:
                     created_at = datetime.datetime.fromisoformat(taken_at_date.replace('Z', '+00:00'))
-                    expires_at = created_at + datetime.timedelta(days=1)
                 except Exception:
-                    created_at = None
-                    expires_at = None
-            else:
-                created_at = None
-                expires_at = None
+                    pass
+            
+            if not created_at and taken_at:
+                try:
+                    created_at = datetime.datetime.fromtimestamp(taken_at)
+                except Exception:
+                    pass
+            
+            expires_at = None
+            if created_at:
+                expires_at = created_at + datetime.timedelta(days=1)
             
             story = SocialPost(
                 platform=PlatformType.INSTAGRAM,
@@ -562,10 +615,10 @@ class InstagramCollector(ApifyBasedCollector):
             )
             
             # 判斷媒體類型並設定媒體項目
-            media_type = raw.get('media_type', '').lower()
-            has_audio = raw.get('has_audio', False)
-            original_width = raw.get('original_width')
-            original_height = raw.get('original_height')
+            media_type = (raw.get('media_type') or raw.get('mediaType') or '').lower()
+            has_audio = raw.get('has_audio') or raw.get('hasAudio') or False
+            original_width = raw.get('original_width') or raw.get('originalWidth')
+            original_height = raw.get('original_height') or raw.get('originalHeight')
             
             if video_url or media_type == 'video' or has_audio:
                 story.media_items.append(MediaItem(
@@ -594,29 +647,65 @@ class InstagramCollector(ApifyBasedCollector):
             traceback.print_exc()
             return None
     
+    def _parse_story_taken_at(self, raw: Dict[str, Any]) -> tuple:
+        """從多種欄位解析限時動態時間，回傳 (created_at, expires_at)。"""
+        created_at = None
+        expires_at = None
+
+        timestamp_str = raw.get('timestamp') or raw.get('takenAtISO')
+        if timestamp_str:
+            try:
+                created_at = datetime.datetime.fromisoformat(
+                    str(timestamp_str).replace('Z', '+00:00')
+                )
+            except Exception:
+                pass
+
+        if not created_at and raw.get('takenAt') is not None:
+            try:
+                ta = raw.get('takenAt')
+                if isinstance(ta, (int, float)):
+                    created_at = datetime.datetime.fromtimestamp(ta)
+            except Exception:
+                pass
+
+        if not created_at:
+            fmt = raw.get('takenAtFormatted')
+            if fmt and isinstance(fmt, str):
+                for pattern in (
+                    '%m/%d/%Y, %I:%M:%S %p',
+                    '%d/%m/%Y, %I:%M:%S %p',
+                    '%Y-%m-%d %H:%M:%S',
+                    '%Y-%m-%dT%H:%M:%S',
+                ):
+                    try:
+                        created_at = datetime.datetime.strptime(fmt.strip(), pattern)
+                        break
+                    except ValueError:
+                        continue
+
+        if created_at:
+            expires_at = created_at + datetime.timedelta(days=1)
+        return created_at, expires_at
+
     def _parse_story_media_url_format(self, raw: Dict[str, Any]) -> Optional[SocialPost]:
-        """解析限時動態資料（有 media_url 的格式）"""
+        """解析限時動態資料（media_url 或 imageUrl / videoUrl 扁平格式）"""
         try:
-            media_url = raw.get('media_url')
+            media_url = (
+                raw.get('media_url')
+                or raw.get('mediaUrl')
+                or (raw.get('video_url') or raw.get('videoUrl') or '').strip()
+                or (raw.get('image_url') or raw.get('imageUrl') or '').strip()
+            )
             if not media_url:
                 return None
 
             raw_data_json = json.dumps(raw, ensure_ascii=False)
 
             username = raw.get('username', self.username)
-            user_id = raw.get('user_id') or ''
+            user_id = raw.get('user_id') or raw.get('userId') or ''
 
-            timestamp_str = raw.get('timestamp')
-            if timestamp_str:
-                try:
-                    created_at = datetime.datetime.fromisoformat(timestamp_str.replace('Z', '+00:00'))
-                    expires_at = created_at + datetime.timedelta(days=1)
-                except Exception:
-                    created_at = None
-                    expires_at = None
-            else:
-                created_at = None
-                expires_at = None
+            created_at, expires_at = self._parse_story_taken_at(raw)
 
             import hashlib
             story_id = hashlib.md5(media_url.encode()).hexdigest()[:16]
@@ -632,24 +721,37 @@ class InstagramCollector(ApifyBasedCollector):
                 raw_data=raw_data_json
             )
 
-            has_audio = raw.get('has_audio', False)
-            duration = raw.get('duration', 0)
-            thumbnail_url = raw.get('thumbnail_url')
+            has_audio = raw.get('has_audio') or raw.get('hasAudio') or False
+            duration = raw.get('duration') or raw.get('videoDuration') or 0
+            thumbnail_url = raw.get('thumbnail_url') or raw.get('thumbnailUrl') or raw.get('displayUrl')
+            ow = raw.get('original_width') or raw.get('originalWidth')
+            oh = raw.get('original_height') or raw.get('originalHeight')
+            media_type_hint = (raw.get('media_type') or raw.get('mediaType') or '').lower()
 
-            is_video = has_audio or duration > 0 or '.mp4' in media_url.lower()
+            is_video = (
+                media_type_hint == 'video'
+                or has_audio
+                or duration > 0
+                or '.mp4' in media_url.lower()
+            )
 
             if is_video:
                 story.media_items.append(MediaItem(
                     media_type=MediaType.VIDEO,
                     url=media_url,
                     thumbnail_url=thumbnail_url,
-                    duration=duration if duration > 0 else None
+                    duration=duration if duration > 0 else None,
+                    width=ow,
+                    height=oh,
+                    has_audio=bool(has_audio)
                 ))
             else:
                 story.media_items.append(MediaItem(
                     media_type=MediaType.IMAGE,
                     url=media_url,
-                    thumbnail_url=thumbnail_url
+                    thumbnail_url=thumbnail_url,
+                    width=ow,
+                    height=oh
                 ))
 
             return story
