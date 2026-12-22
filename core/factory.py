@@ -1,232 +1,70 @@
 """
-社群媒體收集器工廠
-自動選擇並建立對應平台的收集器
+平台註冊表
+
+新增平台時在 REGISTRY 加一筆即可；收集器類別在第一次使用時才載入。
 """
-from typing import Optional, Dict, Type
-from .base_collector import BaseSocialMediaCollector
-from .data_models import PlatformType
+from dataclasses import dataclass
+from importlib import import_module
+from typing import Any, Dict, List, Optional, Type, Union
+
+from core.base_collector import HashtagCollector, UserCollector
+from core.data_models import PlatformType
+from core.errors import UnsupportedPlatformError
 
 
-class CollectorFactory:
-    """
-    收集器工廠類別
-    
-    使用範例:
-        factory = CollectorFactory()
-        collector = factory.create_collector(
-            platform="instagram",
-            username="example_user",
-            api_token="your_token"
+@dataclass(frozen=True)
+class PlatformSpec:
+    module: str
+    user: str
+    hashtag: Optional[str] = None
+
+
+REGISTRY: Dict[PlatformType, PlatformSpec] = {
+    PlatformType.INSTAGRAM: PlatformSpec(
+        'platforms.instagram_collector', 'InstagramCollector', 'InstagramHashtagCollector'),
+    PlatformType.FACEBOOK: PlatformSpec(
+        'platforms.facebook_collector', 'FacebookCollector'),
+    PlatformType.TWITTER: PlatformSpec(
+        'platforms.twitter_collector', 'TwitterCollector', 'TwitterHashtagCollector'),
+    PlatformType.THREADS: PlatformSpec(
+        'platforms.threads_collector', 'ThreadsCollector', 'ThreadsHashtagCollector'),
+}
+
+
+def supported_platforms() -> List[str]:
+    return [platform.value for platform in REGISTRY]
+
+
+def supported_hashtag_platforms() -> List[str]:
+    return [platform.value for platform, spec in REGISTRY.items() if spec.hashtag]
+
+
+def _find(platform: str) -> PlatformSpec:
+    try:
+        return REGISTRY[PlatformType(platform.lower())]
+    except (ValueError, KeyError):
+        raise UnsupportedPlatformError(
+            f"不支援的平台: {platform}（支援: {', '.join(supported_platforms())}）"
+        ) from None
+
+
+def create_collector(platform: str, username: str, **kwargs: Any) -> UserCollector:
+    """建立使用者收集器"""
+    spec = _find(platform)
+    return getattr(import_module(spec.module), spec.user)(username, **kwargs)
+
+
+def get_hashtag_collector_class(platform: str) -> Type[HashtagCollector]:
+    spec = _find(platform)
+    if not spec.hashtag:
+        raise UnsupportedPlatformError(
+            f"{platform} 不支援 hashtag 收集（支援: {', '.join(supported_hashtag_platforms())}）"
         )
-        result = collector.collect_all()
-    """
-    
-    _collectors: Dict[PlatformType, Type[BaseSocialMediaCollector]] = {}
-    _hashtag_collectors: Dict[PlatformType, Type] = {}
-    
-    @classmethod
-    def register_collector(
-        cls, 
-        platform: PlatformType, 
-        collector_class: Type[BaseSocialMediaCollector]
-    ):
-        """
-        註冊收集器類別
-        
-        參數:
-            platform: 平台類型
-            collector_class: 收集器類別
-        """
-        cls._collectors[platform] = collector_class
-        print(f"[Factory] 已註冊 {platform.value} 收集器: {collector_class.__name__}")
-    
-    @classmethod
-    def register_hashtag_collector(
-        cls, 
-        platform: PlatformType, 
-        collector_class: Type
-    ):
-        """
-        註冊 hashtag 收集器類別
-        
-        參數:
-            platform: 平台類型
-            collector_class: hashtag 收集器類別
-        """
-        cls._hashtag_collectors[platform] = collector_class
-        print(f"[Factory] 已註冊 {platform.value} Hashtag 收集器: {collector_class.__name__}")
-    
-    @classmethod
-    def create_collector(
-        cls,
-        platform: str,
-        username: str,
-        api_token: str,
-        **kwargs
-    ) -> Optional[BaseSocialMediaCollector]:
-        """
-        建立指定平台的收集器
-        
-        參數:
-            platform: 平台名稱 (instagram, facebook, twitter, threads 等)
-            username: 目標使用者名稱
-            api_token: API 金鑰
-            **kwargs: 其他平台特定參數
-        
-        返回:
-            收集器實例，若平台不支援則返回 None
-        """
-        try:
-            platform_enum = PlatformType(platform.lower())
-        except ValueError:
-            print(f"[Factory] 不支援的平台: {platform}")
-            print(f"[Factory] 支援的平台: {', '.join([p.value for p in PlatformType])}")
-            return None
-        
-        if platform_enum not in cls._collectors:
-            print(f"[Factory] {platform} 收集器尚未實作")
-            print(f"[Factory] 已實作的平台: {', '.join([p.value for p in cls._collectors.keys()])}")
-            return None
-        
-        collector_class = cls._collectors[platform_enum]
-        try:
-            collector = collector_class(
-                username=username,
-                api_token=api_token,
-                **kwargs
-            )
-            print(f"[Factory] 成功建立 {platform} 收集器")
-            return collector
-        except Exception as e:
-            print(f"[Factory] 建立收集器失敗: {e}")
-            import traceback
-            traceback.print_exc()
-            return None
-    
-    @classmethod
-    def get_supported_platforms(cls) -> list:
-        """
-        取得所有已註冊的平台列表
-        
-        返回:
-            平台名稱列表
-        """
-        return [platform.value for platform in cls._collectors.keys()]
-    
-    @classmethod
-    def is_platform_supported(cls, platform: str) -> bool:
-        """
-        檢查平台是否已支援
-        
-        參數:
-            platform: 平台名稱
-        
-        返回:
-            是否支援
-        """
-        try:
-            platform_enum = PlatformType(platform.lower())
-            return platform_enum in cls._collectors
-        except ValueError:
-            return False
-    
-    @classmethod
-    def create_hashtag_collector(
-        cls,
-        platform: str,
-        hashtag,
-        api_token: str,
-        **kwargs
-    ):
-        """
-        建立指定平台的 hashtag 收集器
-        
-        參數:
-            platform: 平台名稱 (instagram, facebook, twitter 等)
-            hashtag: 目標 hashtag（可含或不含 # 符號）
-                    - 單個 hashtag: str，例如 "elonmusk"
-                    - 多個 hashtag: List[str]，例如 ["elonmusk", "travel"]
-                    - 逗號分隔字串: str，例如 "elonmusk,travel,food"
-            api_token: API 金鑰
-            **kwargs: 其他平台特定參數
-        
-        返回:
-            hashtag 收集器實例，若平台不支援則返回 None
-        """
-        try:
-            platform_enum = PlatformType(platform.lower())
-        except ValueError:
-            print(f"[Factory] 不支援的平台: {platform}")
-            print(f"[Factory] 支援的平台: {', '.join([p.value for p in PlatformType])}")
-            return None
-        
-        if platform_enum not in cls._hashtag_collectors:
-            print(f"[Factory] {platform} Hashtag 收集器尚未實作")
-            print(f"[Factory] 已實作 Hashtag 收集的平台: {', '.join([p.value for p in cls._hashtag_collectors.keys()])}")
-            return None
-        
-        collector_class = cls._hashtag_collectors[platform_enum]
-        try:
-            collector = collector_class(
-                hashtag=hashtag,
-                api_token=api_token,
-                **kwargs
-            )
-            print(f"[Factory] 成功建立 {platform} Hashtag 收集器")
-            return collector
-        except Exception as e:
-            print(f"[Factory] 建立 Hashtag 收集器失敗: {e}")
-            import traceback
-            traceback.print_exc()
-            return None
-    
-    @classmethod
-    def get_supported_hashtag_platforms(cls) -> list:
-        """
-        取得所有已註冊的 hashtag 收集平台列表
-        
-        返回:
-            平台名稱列表
-        """
-        return [platform.value for platform in cls._hashtag_collectors.keys()]
+    return getattr(import_module(spec.module), spec.hashtag)
 
 
-def register_all_collectors():
-    """
-    註冊所有已實作的收集器
-    在主程式啟動時呼叫此函式
-    """
-    from .data_models import PlatformType
-    
-    try:
-        from platforms.instagram_collector import InstagramCollector, InstagramHashtagCollector
-        CollectorFactory.register_collector(PlatformType.INSTAGRAM, InstagramCollector)
-        CollectorFactory.register_hashtag_collector(PlatformType.INSTAGRAM, InstagramHashtagCollector)
-    except ImportError as e:
-        print(f"[Factory] 無法載入 Instagram 收集器: {e}")
-    
-    try:
-        from platforms.facebook_collector import FacebookCollector
-        CollectorFactory.register_collector(PlatformType.FACEBOOK, FacebookCollector)
-    except ImportError as e:
-        print(f"[Factory] 無法載入 Facebook 收集器: {e}")
-    
-    try:
-        from platforms.twitter_collector import TwitterCollector, TwitterHashtagCollector
-        CollectorFactory.register_collector(PlatformType.TWITTER, TwitterCollector)
-        CollectorFactory.register_hashtag_collector(PlatformType.TWITTER, TwitterHashtagCollector)
-    except ImportError as e:
-        print(f"[Factory] 無法載入 Twitter 收集器: {e}")
-    
-    try:
-        from platforms.threads_collector import ThreadsCollector, ThreadsHashtagCollector
-        CollectorFactory.register_collector(PlatformType.THREADS, ThreadsCollector)
-        CollectorFactory.register_hashtag_collector(PlatformType.THREADS, ThreadsHashtagCollector)
-    except ImportError as e:
-        print(f"[Factory] 無法載入 Threads 收集器: {e}")
-    
-    print(f"\n[Factory] 已註冊 {len(CollectorFactory.get_supported_platforms())} 個平台收集器")
-    print(f"[Factory] 支援的平台: {', '.join(CollectorFactory.get_supported_platforms())}")
-    print(f"[Factory] 已註冊 {len(CollectorFactory.get_supported_hashtag_platforms())} 個 Hashtag 收集器")
-    print(f"[Factory] 支援 Hashtag 收集的平台: {', '.join(CollectorFactory.get_supported_hashtag_platforms())}\n")
-
+def create_hashtag_collector(
+    platform: str, hashtag: Union[str, List[str]], **kwargs: Any
+) -> HashtagCollector:
+    """建立 hashtag 收集器；hashtag 可為單一、逗號分隔字串或列表"""
+    return get_hashtag_collector_class(platform)(hashtag, **kwargs)

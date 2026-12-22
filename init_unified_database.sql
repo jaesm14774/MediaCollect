@@ -135,16 +135,7 @@ CREATE TABLE IF NOT EXISTS social_posts (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通用社群媒體貼文表';
 
 -- ============================================================================
--- 3. 貼文差異暫存表 (social_posts_diff)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS social_posts_diff (
-    platform VARCHAR(20),
-    post_id VARCHAR(100),
-    INDEX idx_post (platform, post_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='貼文差異暫存表';
-
--- ============================================================================
--- 4. 限時動態資料表 (social_stories)
+-- 3. 限時動態資料表 (social_stories)
 -- 統一儲存所有平台的限時動態 (如果支援)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS social_stories (
@@ -182,43 +173,7 @@ CREATE TABLE IF NOT EXISTS social_stories (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通用社群媒體限時動態表';
 
 -- ============================================================================
--- 5. 限時動態差異暫存表 (social_stories_diff)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS social_stories_diff (
-    platform VARCHAR(20),
-    post_id VARCHAR(100),
-    INDEX idx_story (platform, post_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='限時動態差異暫存表';
-
--- ============================================================================
--- 6. 平台設定表 (platform_config)
--- 儲存各平台的設定參數
--- ============================================================================
-CREATE TABLE IF NOT EXISTS platform_config (
-    id INT AUTO_INCREMENT PRIMARY KEY COMMENT '自增主鍵',
-    platform VARCHAR(20) NOT NULL UNIQUE COMMENT '平台類型',
-    api_token VARCHAR(200) COMMENT 'API Token',
-    actor_id_profile VARCHAR(100) COMMENT 'Profile Scraper Actor ID',
-    actor_id_post VARCHAR(100) COMMENT 'Post Scraper Actor ID',
-    actor_id_story VARCHAR(100) COMMENT 'Story Scraper Actor ID',
-    is_enabled BOOLEAN DEFAULT TRUE COMMENT '是否啟用',
-    post_limit INT DEFAULT 50 COMMENT '預設貼文抓取數量',
-    story_limit INT DEFAULT NULL COMMENT '預設限時動態抓取數量',
-    download_media BOOLEAN DEFAULT TRUE COMMENT '是否下載媒體',
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT '建立時間',
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新時間'
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台設定表';
-
--- 插入預設平台設定
-INSERT INTO platform_config (platform, is_enabled) VALUES
-('instagram', TRUE),
-('facebook', TRUE),
-('twitter', TRUE),
-('threads', TRUE)
-ON DUPLICATE KEY UPDATE platform=platform;
-
--- ============================================================================
--- 7. 收集歷史記錄表 (collection_history)
+-- 4. 收集歷史記錄表 (collection_history)
 -- 記錄每次收集任務的執行狀況
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS collection_history (
@@ -241,7 +196,7 @@ CREATE TABLE IF NOT EXISTS collection_history (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='收集歷史記錄表';
 
 -- ============================================================================
--- 8. Hashtag 貼文資料表 (social_hashtag_posts)
+-- 5. Hashtag 貼文資料表 (social_hashtag_posts)
 -- 儲存透過 hashtag 收集的貼文資料
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS social_hashtag_posts (
@@ -316,19 +271,6 @@ CREATE TABLE IF NOT EXISTS social_hashtag_posts (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Hashtag 貼文資料表';
 
 -- ============================================================================
--- 9. Hashtag 貼文差異暫存表 (social_hashtag_posts_diff)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS social_hashtag_posts_diff (
-    platform VARCHAR(20),
-    hashtag VARCHAR(200),
-    post_id VARCHAR(100),
-    INDEX idx_hashtag_post (platform, hashtag, post_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Hashtag 貼文差異暫存表';
-
--- ============================================================================
 -- 初始化完成
 -- ============================================================================
 SELECT '通用社群媒體資料收集系統 - 資料表初始化完成！' AS message;
-SELECT CONCAT('支援平台: ', GROUP_CONCAT(platform SEPARATOR ', ')) AS supported_platforms 
-FROM platform_config WHERE is_enabled = TRUE;
-
