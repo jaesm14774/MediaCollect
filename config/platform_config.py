@@ -27,6 +27,14 @@ def load_apify_tokens() -> List[str]:
 # 相對路徑以專案根目錄為準，不受執行時的工作目錄影響
 MEDIA_FOLDER_PATH = str(PROJECT_ROOT / os.getenv('MEDIA_FOLDER_PATH', 'media'))
 DISCORD_WEBHOOK_URL = os.getenv('DISCORD_WEBHOOK_URL')
+# 執行紀錄所在的資料庫，連線資訊與 DB_* 相同；設為空字串表示只寫入檔案
+LOG_DB_NAME = os.getenv('LOG_DB_NAME', 'logs').strip()
+
+# ============================================================================
+# 執行紀錄（core/run_log.py）
+# ============================================================================
+LOG_DB_LEVEL = 'DEBUG'       # 寫入資料庫的最低等級；DEBUG 包含 Actor 的輸入參數
+LOG_DB_KEEP_DAYS = 90        # mediacollect_logs 保留天數；mediacollect_runs 永久保留
 
 # ============================================================================
 # 各平台收集參數

@@ -15,6 +15,7 @@ from core.crawler import SocialMediaCrawler
 from core.errors import CollectError
 from core.factory import get_hashtag_collector_class, supported_hashtag_platforms
 from core.parsing import parse_date
+from core.run_log import track_run
 from core.time_split import STRATEGIES, split_range
 from lib.logger import get_logger
 
@@ -58,20 +59,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         logger.info(f"{args.platform} 不支援時間查詢，改為抓取一次後過濾")
         intervals = [(start, end)]
 
-    outcomes = []
-    try:
-        with SocialMediaCrawler() as crawler:
-            for index, (lower, upper) in enumerate(intervals, 1):
-                if index > 1:
-                    time.sleep(random.uniform(args.delay_min, max(args.delay_min, args.delay_max)))
-                logger.info(f"區間 {index}/{len(intervals)}: {lower:%Y-%m-%d} ~ {upper:%Y-%m-%d}")
-                result = crawler.collect_hashtag(
-                    args.platform, args.hashtag, args.results_type, args.results_limit, lower, upper)
-                outcomes.append(Outcome.from_result(result))
-            return 0 if crawler.report(outcomes) else 1
-    except CollectError as error:
-        logger.error(error)
-        return 1
+    with track_run('batch_time_collector.py', 'time_split', vars(args)) as run:
+        try:
+            with SocialMediaCrawler() as crawler:
+                for index, (lower, upper) in enumerate(intervals, 1):
+                    if index > 1:
+                        time.sleep(random.uniform(args.delay_min, max(args.delay_min, args.delay_max)))
+                    logger.info(f"區間 {index}/{len(intervals)}: {lower:%Y-%m-%d} ~ {upper:%Y-%m-%d}")
+                    result = crawler.collect_hashtag(
+                        args.platform, args.hashtag, args.results_type, args.results_limit, lower, upper)
+                    run.outcomes.append(Outcome.from_result(result))
+                return 0 if crawler.report(run.outcomes) else 1
+        except CollectError as error:
+            run.fail(error)
+            return 1
 
 
 if __name__ == '__main__':

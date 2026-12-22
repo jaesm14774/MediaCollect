@@ -61,9 +61,12 @@ def run_threads(tasks: List[Task], collect: Collect, workers: int) -> List[Outco
         return list(pool.map(collect_with_delay, tasks))
 
 
-def run_processes(tasks: List[Task], collect: Collect, workers: Optional[int] = None) -> List[Outcome]:
-    """collect 必須是模組層級的函式，才能傳給子進程"""
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+def run_processes(
+    tasks: List[Task], collect: Collect, workers: Optional[int] = None,
+    initializer: Optional[Callable[..., None]] = None, initargs: tuple = (),
+) -> List[Outcome]:
+    """collect 與 initializer 必須是模組層級的函式，才能傳給子進程"""
+    with ProcessPoolExecutor(max_workers=workers, initializer=initializer, initargs=initargs) as pool:
         return list(pool.map(collect, tasks))
 
 

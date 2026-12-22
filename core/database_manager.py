@@ -40,6 +40,23 @@ _ACTIVE_USERNAMES_SQL = text("""
 """)
 
 
+def create_mysql_engine(database: str, **connect_args: Any) -> Engine:
+    """以 .env 的 DB_HOST、DB_PORT、DB_USER、DB_PASSWORD 連線到指定的資料庫"""
+    missing = [key for key in ('DB_HOST', 'DB_USER', 'DB_PASSWORD') if not os.getenv(key)]
+    if missing:
+        raise StorageError(f"缺少資料庫設定，請在 .env 填入: {', '.join(missing)}")
+    url = URL.create(
+        'mysql+pymysql',
+        username=os.getenv('DB_USER'),
+        password=os.getenv('DB_PASSWORD'),
+        host=os.getenv('DB_HOST'),
+        port=int(os.getenv('DB_PORT') or 3306),
+        database=database,
+        query={'charset': 'utf8mb4'},
+    )
+    return create_engine(url, pool_pre_ping=True, connect_args={'connect_timeout': 10, **connect_args})
+
+
 class DatabaseManager:
     """
     儲存收集結果（可跨執行緒共用）
@@ -52,20 +69,8 @@ class DatabaseManager:
 
     @classmethod
     def from_env(cls) -> 'DatabaseManager':
-        """以 .env 的 DB_HOST、DB_PORT、DB_USER、DB_PASSWORD、DB_NAME 建立連線"""
-        missing = [key for key in ('DB_HOST', 'DB_USER', 'DB_PASSWORD') if not os.getenv(key)]
-        if missing:
-            raise StorageError(f"缺少資料庫設定，請在 .env 填入: {', '.join(missing)}")
-        url = URL.create(
-            'mysql+pymysql',
-            username=os.getenv('DB_USER'),
-            password=os.getenv('DB_PASSWORD'),
-            host=os.getenv('DB_HOST'),
-            port=int(os.getenv('DB_PORT') or 3306),
-            database=os.getenv('DB_NAME') or 'crawler',
-            query={'charset': 'utf8mb4'},
-        )
-        return cls(create_engine(url, pool_pre_ping=True, connect_args={'connect_timeout': 10}))
+        """以 .env 的 DB_* 建立連線"""
+        return cls(create_mysql_engine(os.getenv('DB_NAME') or 'crawler'))
 
     def close(self) -> None:
         self.engine.dispose()

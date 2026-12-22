@@ -99,6 +99,9 @@ class BaseCollector(ABC):
         elif result.items and not parsed:
             # 欄位改名時，每一筆都會因為缺少 ID 被略過
             self._errors.append(f"{actor_id} 回傳 {len(result.items)} 筆，但格式無法辨識")
+        skipped = len(result.items) - len(parsed) - len(failures)
+        if skipped:
+            logger.info(f"{actor_id} 略過 {skipped}/{len(result.items)} 筆（缺少 ID 等必要欄位）")
         return parsed
 
     def download_media(self, posts: Iterable[SocialPost], save_dir: str) -> DownloadSummary:

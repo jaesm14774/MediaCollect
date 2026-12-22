@@ -1,4 +1,5 @@
 """測試不連線外部服務；資料皆為虛構"""
+import os
 import tempfile
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from lib import logger as logger_module
 
 # 必須在載入其他模組之前設定，避免測試訊息寫進正式日誌
+os.environ['LOG_DB_NAME'] = ''
 logger_module.LOG_DIR = Path(tempfile.mkdtemp(prefix='mediacollect-test-'))
 
 from core.apify_runner import ActorResult  # noqa: E402
