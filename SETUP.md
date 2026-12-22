@@ -20,6 +20,7 @@ cp .env.example .env
 | `DB_HOST`、`DB_USER`、`DB_PASSWORD` | 是 | MySQL 連線資訊 |
 | `DB_PORT` | 否 | 預設 `3306` |
 | `DB_NAME` | 否 | 預設 `crawler` |
+| `LOG_DB_NAME` | 否 | 執行紀錄的資料庫，預設 `logs`，使用相同的連線資訊；留空表示只寫入檔案 |
 | `MEDIA_FOLDER_PATH` | 否 | 媒體儲存位置，預設為專案下的 `media` |
 | `DISCORD_WEBHOOK_URL` | 否 | 有帳號收集失敗或部分失敗時，發送一則彙整通知 |
 
@@ -30,9 +31,10 @@ cp .env.example .env
 ```bash
 mysql -u your_user -p -e "CREATE DATABASE IF NOT EXISTS crawler CHARACTER SET utf8mb4"
 mysql -u your_user -p < init_unified_database.sql
+mysql -u your_user -p < init_logs_database.sql
 ```
 
-如果 `DB_NAME` 不是 `crawler`，請一併修改 SQL 檔開頭的 `USE crawler;`。
+如果 `DB_NAME` 不是 `crawler`，請一併修改 SQL 檔開頭的 `USE crawler;`。`LOG_DB_NAME` 與 `init_logs_database.sql` 也是如此。
 
 ## 4. 設定帳號清單
 
@@ -73,10 +75,11 @@ python C:\path\to\MediaCollect\main.py --mode daily
 
 不需要設定工作目錄。限時動態 24 小時後就會消失，請至少每天執行一次。
 
-執行結果可從三個地方確認：
+執行結果可從四個地方確認：
 
 - Discord 通知：只在有失敗或部分失敗時發送
-- `logs/MediaCollect_YYYY-MM-DD.log`：保留 30 天
+- 資料表 `logs.mediacollect_runs` 與 `logs.mediacollect_logs`：每次執行的狀態與完整過程，查詢範例見 [README](README.md#run-log)
+- `logs/MediaCollect_YYYY-MM-DD.log`：保留 30 天，MySQL 無法連線時仍會寫入
 - 資料表 `collection_history`：`error_message` 有內容就代表有資料沒抓到
 
 ## 不要上傳到 Git 的檔案

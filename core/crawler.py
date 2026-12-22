@@ -10,7 +10,7 @@ from functools import lru_cache, partial
 from typing import Callable, Dict, List, Optional, Union
 
 from config.platform_config import DISCORD_WEBHOOK_URL, MEDIA_FOLDER_PATH, get_platform_setting
-from core import batch
+from core import batch, run_log
 from core.apify_runner import ApifyRunner, get_default_runner
 from core.base_collector import BaseCollector
 from core.batch import Outcome, Task
@@ -59,11 +59,12 @@ class SocialMediaCrawler:
         self, platform: str, username: str, options: Optional[CollectOptions] = None
     ) -> CollectionResult:
         """收集單一使用者；options 省略時使用平台設定"""
-        logger.info(f"[{platform}] 開始收集使用者: {username}")
-        collector = create_collector(platform, username, runner=self.runner)
-        result = collector.collect_all(options or CollectOptions.for_platform(platform))
-        self._persist(result, collector, get_platform_setting(platform, 'download_media', True))
-        return result
+        with run_log.log_target(platform, username):
+            logger.info(f"[{platform}] 開始收集使用者: {username}")
+            collector = create_collector(platform, username, runner=self.runner)
+            result = collector.collect_all(options or CollectOptions.for_platform(platform))
+            self._persist(result, collector, get_platform_setting(platform, 'download_media', True))
+            return result
 
     def collect_hashtag(
         self,
@@ -75,6 +76,14 @@ class SocialMediaCrawler:
         end: Optional[datetime] = None,
     ) -> HashtagCollectionResult:
         """收集 hashtag；指定 start 與 end 時只保留 [start, end) 之間的貼文"""
+        name = hashtag if isinstance(hashtag, str) else ','.join(hashtag)
+        with run_log.log_target(platform, f'hashtag_{name}'):
+            return self._collect_hashtag(platform, hashtag, results_type, results_limit, start, end)
+
+    def _collect_hashtag(
+        self, platform: str, hashtag: Union[str, List[str]], results_type: str, results_limit: int,
+        start: Optional[datetime], end: Optional[datetime],
+    ) -> HashtagCollectionResult:
         logger.info(f"[{platform}] 開始收集 hashtag: {hashtag}")
         collector = create_hashtag_collector(
             platform, hashtag, runner=self.runner,
@@ -148,7 +157,9 @@ class SocialMediaCrawler:
                 continue
             logger.info(f"[{platform}] 批次收集 {len(tasks)} 個使用者")
             if processes:
-                outcomes += batch.run_processes(tasks, _collect_in_process, processes)
+                outcomes += batch.run_processes(
+                    tasks, _collect_in_process, processes,
+                    initializer=run_log.join_run, initargs=(run_log.current_run_id(),))
             elif threads:
                 outcomes += batch.run_threads(tasks, self._collect_task, threads)
             else:
@@ -160,7 +171,8 @@ class SocialMediaCrawler:
         try:
             result = self.collect_user(platform, username)
         except Exception as error:
-            logger.exception(f"[{platform}] 處理 {username} 時發生未預期的錯誤")
+            with run_log.log_target(platform, username):
+                logger.exception(f"[{platform}] 處理 {username} 時發生未預期的錯誤")
             result = CollectionResult(
                 platform=PlatformType(platform), success=False, username=username,
                 errors=[f"{type(error).__name__}: {error}"],
@@ -203,4 +215,7 @@ def _process_crawler() -> SocialMediaCrawler:
 
 
 def _collect_in_process(task: Task) -> Outcome:
-    return _process_crawler()._collect_task(task)
+    try:
+        return _process_crawler()._collect_task(task)
+    finally:
+        run_log.flush()

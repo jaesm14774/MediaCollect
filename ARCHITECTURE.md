@@ -18,6 +18,8 @@ core/crawler.py  SocialMediaCrawler      collect → save → download media →
         └─ lib/discord_notify.py         failure summary
 ```
 
+`core/run_log.py` wraps both entry points and copies every log line to MySQL.
+
 Every way of running goes through `SocialMediaCrawler`, so saving, failure handling and reporting are written once. A platform module only says which actor to call and how to read its response.
 
 ## Modules
@@ -32,6 +34,7 @@ Every way of running goes through `SocialMediaCrawler`, so saving, failure handl
 | `core/data_models.py` | `PlatformUser`, `SocialPost`, `HashtagPost`, `MediaItem` and the result classes |
 | `core/parsing.py` | Date, hashtag and field helpers shared by the parsers |
 | `core/database_manager.py` | Inserts and upserts |
+| `core/run_log.py` | Records each run and its log lines in the `logs` database |
 | `core/batch.py` | Execution strategies and `Outcome`, the per-target summary |
 | `core/time_split.py` | Splits a date range into intervals |
 | `core/errors.py` | Exception types |
@@ -53,6 +56,16 @@ A result is therefore successful, partial (`success` with a non-empty `errors`) 
 ### Apify tokens
 
 On first use, `TokenPool` asks Apify for the remaining quota of each token, drops the ones that are used up and sorts the rest from most to least remaining. If a call is refused because of quota, the token is removed and the same call is retried with the next one. `QuotaExhaustedError` is raised only when none are left. Threads share one pool; each process has its own.
+
+## Run log
+
+`track_run()` wraps everything after argument parsing, including the lock. It inserts a `mediacollect_runs` row, attaches `DatabaseLogHandler` to the `MediaCollect` logger, and updates the row at the end. Existing `logger` calls need no change.
+
+- **Does not slow collection down**: `emit()` only adds to a queue. A background thread writes every 2 seconds and updates the heartbeat. If MySQL is down, one warning goes to the log file and up to 20,000 lines wait for it to return. Only the start and end of a run talk to MySQL directly, with timeouts, so an unreachable server delays a run but never fails it.
+- **Target**: `log_target()` tags the lines of the current thread with platform and target.
+- **Processes**: a child process does not inherit the handler. `join_run()` attaches it to the same run, and `flush()` runs after each task because children do not wait for the background thread.
+- **No recursion**: messages from the run log itself carry `skip_db` when they come from the writer.
+- **Own engine**: it does not use `DatabaseManager`, which logs its own writes.
 
 ## Storage
 

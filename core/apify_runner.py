@@ -5,6 +5,7 @@ Apify Actor 執行層
 - ApifyRunner：執行 Actor，並區分「有資料」、「正常無資料」與「失敗」
 """
 import threading
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional
@@ -105,6 +106,7 @@ class ApifyRunner:
             client = self.pool.client(index)
             logger.info(f"呼叫 Actor: {actor_id}（Token #{index + 1}）")
             logger.debug(f"輸入參數: {run_input}")
+            started = time.monotonic()
             try:
                 run = client.actor(actor_id).call(run_input=run_input, timeout_secs=timeout)
                 if run is None:
@@ -119,10 +121,12 @@ class ApifyRunner:
                 raise FetchError(f"{actor_id} 呼叫失敗: {error}") from error
 
             result = classify(actor_id, run.get('status'), items)
+            # 執行編號可用來在 Apify Console 查看該次執行的細節
+            detail = f"耗時 {time.monotonic() - started:.0f} 秒，Apify 執行編號 {run.get('id')}"
             if result.error:
-                logger.warning(f"{result.error}（取得 {len(result.items)} 筆）")
+                logger.warning(f"{result.error}（取得 {len(result.items)} 筆，{detail}）")
             else:
-                logger.info(f"{actor_id} 取得 {len(result.items)} 筆資料")
+                logger.info(f"{actor_id} 取得 {len(result.items)} 筆資料（{detail}）")
             return result
 
 

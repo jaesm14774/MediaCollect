@@ -15,6 +15,7 @@ cp .env.example .env                    # fill in the Apify token and database l
 cp accounts.example.txt accounts.txt    # list the accounts to collect
 mysql -u your_user -p -e "CREATE DATABASE IF NOT EXISTS crawler CHARACTER SET utf8mb4"
 mysql -u your_user -p < init_unified_database.sql
+mysql -u your_user -p < init_logs_database.sql    # run log, in a separate `logs` database
 
 python main.py --mode single --platform instagram --username nasa
 ```
@@ -145,7 +146,8 @@ Every target ends in one of three states:
 
 - **Discord**: if `DISCORD_WEBHOOK_URL` is set, a run with any failed or partial target sends one summary.
 - **Exit code**: `1` if any target failed, otherwise `0`.
-- **Logs**: `logs/MediaCollect_YYYY-MM-DD.log` in the project folder, kept for 30 days.
+- **Run log**: every run and every log line is stored in MySQL; see below.
+- **Log files**: `logs/MediaCollect_YYYY-MM-DD.log` in the project folder, kept for 30 days. They are also written when MySQL is unavailable.
 
 | Message | Meaning |
 |---|---|
@@ -154,6 +156,47 @@ Every target ends in one of three states:
 | `回傳 N 筆，但格式無法辨識` | The actor changed its output. Update that platform's parser. |
 | `媒體下載失敗` | A media URL expired or was refused. Collecting the user again gets a new URL while the post is still in range. |
 | `另一個 MediaCollect 實例正在執行` | Another batch run holds the lock. |
+
+### Run log
+
+Two tables in the `logs` database (`LOG_DB_NAME` in `.env`; leave it empty to log to files only):
+
+| Table | Content |
+|---|---|
+| `mediacollect_runs` | One row per program run: arguments, status, counts, error, heartbeat |
+| `mediacollect_logs` | Every log line with its run, platform, target and traceback; kept for 90 days |
+
+The row in `mediacollect_runs` is written when the run starts, so a run that never finished is visible too. Counts are filled in at the end; for a run that did not finish, look in `mediacollect_logs`.
+
+| `status` | Meaning |
+|---|---|
+| `running` | In progress. `last_seen_at` is updated every 30 seconds; if it is minutes old, the process is gone. |
+| `success`, `partial`, `failed` | Finished; `failed` means at least one target failed or the run could not start |
+| `crashed` | Stopped by an unexpected exception; the traceback is in `mediacollect_logs` |
+| `interrupted` | Stopped with Ctrl+C |
+| `lost` | Killed or the computer went down. Set by the next run on the same computer, once the heartbeat is 10 minutes old; it changes back if the run was only asleep. |
+
+```sql
+-- Recent runs
+SELECT id, mode, status, success_count, partial_count, failed_count, started_at, finished_at, error_message
+FROM logs.mediacollect_runs ORDER BY id DESC LIMIT 20;
+
+-- Everything that happened in one run
+SELECT logged_at, level, component, target, message
+FROM logs.mediacollect_logs WHERE run_id = 123 ORDER BY logged_at, id;
+
+-- What is a run doing right now?
+SELECT r.id, r.last_seen_at, l.logged_at, l.target, l.message
+FROM logs.mediacollect_runs r
+JOIN logs.mediacollect_logs l ON l.id = (SELECT MAX(id) FROM logs.mediacollect_logs WHERE run_id = r.id)
+WHERE r.status = 'running';
+
+-- Problems in the last 7 days
+SELECT logged_at, run_id, level, platform, target, message, traceback
+FROM logs.mediacollect_logs
+WHERE level IN ('WARNING', 'ERROR', 'CRITICAL') AND logged_at >= NOW() - INTERVAL 7 DAY
+ORDER BY logged_at DESC;
+```
 
 ## Tests
 

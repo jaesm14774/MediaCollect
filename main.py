@@ -12,6 +12,7 @@ from core.crawler import SocialMediaCrawler
 from core.errors import CollectError
 from core.factory import supported_hashtag_platforms, supported_platforms
 from core.options import CollectOptions
+from core.run_log import Run, track_run
 from lib.file_lock import AlreadyRunningError, file_lock
 from lib.logger import get_logger
 
@@ -90,7 +91,10 @@ def batch_targets(args: argparse.Namespace, crawler: SocialMediaCrawler) -> Dict
         return {name: crawler.db.get_active_usernames(name) for name in PLATFORM_SETTINGS if is_enabled(name)}
 
     path = Path(args.accounts_file)
-    accounts = load_accounts(path if path.is_absolute() else PROJECT_ROOT / path)
+    try:
+        accounts = load_accounts(path if path.is_absolute() else PROJECT_ROOT / path)
+    except FileNotFoundError as error:
+        raise CollectError(f"找不到帳號清單: {error.filename}（可複製 accounts.example.txt）") from error
     for name in accounts:
         if not is_enabled(name):
             logger.info(f"[{name}] 平台未啟用，略過")
@@ -157,15 +161,15 @@ def prompt_for_args(args: argparse.Namespace) -> None:
     args.results_limit = int(limit) if limit.isdigit() else 50
 
 
-def run(args: argparse.Namespace) -> bool:
+def collect(args: argparse.Namespace, run: Run) -> bool:
     """執行收集；沒有任何目標失敗時回傳 True"""
     handler = {'single': run_single, 'hashtag': run_hashtag}.get(args.mode, run_batch)
     with SocialMediaCrawler() as crawler:
-        outcomes = handler(args, crawler)
-        if not outcomes:
-            logger.error("沒有可收集的目標")
+        run.outcomes = handler(args, crawler)
+        if not run.outcomes:
+            run.fail("沒有可收集的目標")
             return False
-        return crawler.report(outcomes)
+        return crawler.report(run.outcomes)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -182,16 +186,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.mode == 'hashtag' and not args.hashtag:
         parser.error('hashtag 模式需要指定 --hashtag')
 
-    try:
-        if args.mode in BATCH_MODES:
-            with file_lock(LOCK_FILE):
-                return 0 if run(args) else 1
-        return 0 if run(args) else 1
-    except (CollectError, AlreadyRunningError) as error:
-        logger.error(error)
-    except FileNotFoundError as error:
-        logger.error(f"找不到帳號清單: {error.filename}（可複製 accounts.example.txt）")
-    return 1
+    with track_run('main.py', args.mode, vars(args)) as run:
+        try:
+            if args.mode in BATCH_MODES:
+                with file_lock(LOCK_FILE):
+                    return 0 if collect(args, run) else 1
+            return 0 if collect(args, run) else 1
+        except (CollectError, AlreadyRunningError) as error:
+            run.fail(error)
+        return 1
 
 
 if __name__ == '__main__':
