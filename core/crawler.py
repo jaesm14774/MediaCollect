@@ -1,0 +1,206 @@
+"""
+收集流程：抓取 → 儲存 → 下載媒體 → 記錄歷史 → 彙整通知
+
+所有執行方式（逐一、多執行緒、多進程、hashtag 時間切分）都經過這裡。
+"""
+import logging
+import random
+from datetime import datetime
+from functools import lru_cache, partial
+from typing import Callable, Dict, List, Optional, Union
+
+from config.platform_config import DISCORD_WEBHOOK_URL, MEDIA_FOLDER_PATH, get_platform_setting
+from core import batch
+from core.apify_runner import ApifyRunner, get_default_runner
+from core.base_collector import BaseCollector
+from core.batch import Outcome, Task
+from core.data_models import BaseResult, CollectionResult, HashtagCollectionResult, PlatformType
+from core.database_manager import DatabaseManager
+from core.errors import StorageError
+from core.factory import create_collector, create_hashtag_collector
+from core.options import CollectOptions
+from lib.discord_notify import notify
+from lib.logger import get_logger
+
+logger = get_logger('Crawler')
+
+
+class SocialMediaCrawler:
+    """社群媒體收集器的對外入口"""
+
+    def __init__(
+        self,
+        db: Optional[DatabaseManager] = None,
+        runner: Optional[ApifyRunner] = None,
+        media_folder: str = MEDIA_FOLDER_PATH,
+        notifier: Optional[Callable[[str], object]] = None,
+    ):
+        self.runner = runner or get_default_runner()
+        self.db = db or DatabaseManager.from_env()
+        self.media_folder = media_folder
+        if notifier is None and DISCORD_WEBHOOK_URL:
+            notifier = partial(notify, DISCORD_WEBHOOK_URL)
+        self.notifier = notifier
+
+    def __enter__(self) -> 'SocialMediaCrawler':
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.db.close()
+
+    # ------------------------------------------------------------------
+    # 單一目標
+    # ------------------------------------------------------------------
+
+    def collect_user(
+        self, platform: str, username: str, options: Optional[CollectOptions] = None
+    ) -> CollectionResult:
+        """收集單一使用者；options 省略時使用平台設定"""
+        logger.info(f"[{platform}] 開始收集使用者: {username}")
+        collector = create_collector(platform, username, runner=self.runner)
+        result = collector.collect_all(options or CollectOptions.for_platform(platform))
+        self._persist(result, collector, get_platform_setting(platform, 'download_media', True))
+        return result
+
+    def collect_hashtag(
+        self,
+        platform: str,
+        hashtag: Union[str, List[str]],
+        results_type: str = 'posts',
+        results_limit: int = 50,
+        start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+    ) -> HashtagCollectionResult:
+        """收集 hashtag；指定 start 與 end 時只保留 [start, end) 之間的貼文"""
+        logger.info(f"[{platform}] 開始收集 hashtag: {hashtag}")
+        collector = create_hashtag_collector(
+            platform, hashtag, runner=self.runner,
+            results_type=results_type, results_limit=results_limit,
+        )
+        if start is None or end is None:
+            result = collector.collect_hashtag()
+            self._persist(result, collector)
+            return result
+
+        if collector.supports_time_range:
+            result = collector.collect_hashtag(f'{start:%Y-%m-%d}', f'{end:%Y-%m-%d}')
+        else:
+            result = collector.collect_hashtag()
+            fetched = len(result.posts)
+            result.posts = [
+                post for post in result.posts if post.created_at and start <= post.created_at < end
+            ]
+            logger.info(f"時間過濾: {fetched} -> {len(result.posts)} 篇")
+        self._persist(result, collector, history_target=f'{result.target}_{start:%Y%m%d}_{end:%Y%m%d}')
+        return result
+
+    def _persist(
+        self,
+        result: BaseResult,
+        collector: BaseCollector,
+        download_media: bool = True,
+        history_target: Optional[str] = None,
+    ) -> None:
+        """儲存、下載並記錄歷史；過程中的失敗都會反映在 result"""
+        if result.success:
+            try:
+                self.db.save_result(result)
+            except StorageError as error:
+                result.success = False
+                result.errors.append(str(error))
+            # 媒體網址會過期，資料庫寫入失敗時仍然先下載
+            if download_media:
+                summary = collector.download_media([*result.posts, *result.stories], self.media_folder)
+                logger.info(
+                    f"媒體: 新下載 {summary.downloaded}、已存在 {summary.existing}、失敗 {len(summary.failed)}")
+                if summary.failed:
+                    result.errors.append(
+                        f"媒體下載失敗 {len(summary.failed)}/{summary.total}: {', '.join(summary.failed[:3])}")
+        try:
+            self.db.save_history(result, history_target)
+        except StorageError as error:
+            result.errors.append(str(error))
+        logger.log(logging.WARNING if result.errors else logging.INFO, str(result))
+
+    # ------------------------------------------------------------------
+    # 批次
+    # ------------------------------------------------------------------
+
+    def collect_batch(
+        self, targets: Dict[str, List[str]], threads: int = 0, processes: int = 0
+    ) -> List[Outcome]:
+        """
+        收集多個平台的使用者，單一使用者失敗不影響其他人
+
+        參數:
+            targets: {平台: [使用者名稱, ...]}
+            threads: 大於 0 時以多執行緒執行
+            processes: 大於 0 時以多進程執行（優先於 threads）
+        """
+        outcomes = []
+        for platform, usernames in targets.items():
+            tasks = [(platform, name) for name in random.sample(usernames, len(usernames))]
+            if not tasks:
+                logger.warning(f"[{platform}] 沒有要處理的使用者")
+                continue
+            logger.info(f"[{platform}] 批次收集 {len(tasks)} 個使用者")
+            if processes:
+                outcomes += batch.run_processes(tasks, _collect_in_process, processes)
+            elif threads:
+                outcomes += batch.run_threads(tasks, self._collect_task, threads)
+            else:
+                outcomes += batch.run_sequential(tasks, self._collect_task)
+        return outcomes
+
+    def _collect_task(self, task: Task) -> Outcome:
+        platform, username = task
+        try:
+            result = self.collect_user(platform, username)
+        except Exception as error:
+            logger.exception(f"[{platform}] 處理 {username} 時發生未預期的錯誤")
+            result = CollectionResult(
+                platform=PlatformType(platform), success=False, username=username,
+                errors=[f"{type(error).__name__}: {error}"],
+            )
+        return Outcome.from_result(result)
+
+    # ------------------------------------------------------------------
+    # 彙整
+    # ------------------------------------------------------------------
+
+    def report(self, outcomes: List[Outcome]) -> bool:
+        """記錄彙整結果，有失敗時發送一則通知；沒有任何目標整體失敗時回傳 True"""
+        failed = [item for item in outcomes if not item.success]
+        partial_ = [item for item in outcomes if item.is_partial]
+        summary = (
+            f"收集完成: 成功 {len(outcomes) - len(failed) - len(partial_)}、"
+            f"部分失敗 {len(partial_)}、失敗 {len(failed)}，"
+            f"貼文 {sum(item.post_count for item in outcomes)}、"
+            f"限時動態 {sum(item.story_count for item in outcomes)}"
+        )
+        lines = [summary] + [
+            f"- [{item.platform}] {item.target} {'部分失敗' if item.success else '失敗'}: "
+            f"{'; '.join(item.errors)[:200]}"
+            for item in failed + partial_
+        ]
+        message = '\n'.join(lines)
+        if failed or partial_:
+            logger.warning(message)
+            if self.notifier:
+                self.notifier(f"[MediaCollect] {message}")
+        else:
+            logger.info(message)
+        return not failed
+
+
+@lru_cache(maxsize=1)
+def _process_crawler() -> SocialMediaCrawler:
+    """每個子進程共用一個 crawler，避免重複建立連線與查詢 Token 額度"""
+    return SocialMediaCrawler()
+
+
+def _collect_in_process(task: Task) -> Outcome:
+    return _process_crawler()._collect_task(task)

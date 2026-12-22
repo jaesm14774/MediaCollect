@@ -1,153 +1,97 @@
-# 📋 環境設定指南
+# 環境設定指南
 
-本專案已將所有機敏資訊抽離到環境變數中，請按照以下步驟進行設定。
+需要 Python 3.10 以上、MySQL 8.0.19 以上，以及至少一個 [Apify](https://apify.com) API Token。
 
-## 🚀 快速開始
-
-### 步驟 1: 複製環境變數範本
+## 1. 安裝套件
 
 ```bash
-# 複製 .env.example 為 .env
+pip install -r requirements.txt
+```
+
+## 2. 建立 .env
+
+```bash
 cp .env.example .env
 ```
 
-### 步驟 2: 編輯 .env 檔案
+| 變數 | 必填 | 說明 |
+|---|---|---|
+| `APIFY_TOKEN_1` ~ `APIFY_TOKEN_20` | 至少一個 | 設定多個時，優先使用剩餘額度最多的，用完自動換下一個 |
+| `DB_HOST`、`DB_USER`、`DB_PASSWORD` | 是 | MySQL 連線資訊 |
+| `DB_PORT` | 否 | 預設 `3306` |
+| `DB_NAME` | 否 | 預設 `crawler` |
+| `MEDIA_FOLDER_PATH` | 否 | 媒體儲存位置，預設為專案下的 `media` |
+| `DISCORD_WEBHOOK_URL` | 否 | 有帳號收集失敗或部分失敗時，發送一則彙整通知 |
 
-使用文字編輯器開啟 `.env` 檔案，填入您的實際設定：
+`.env` 請存成 UTF-8。用 PowerShell 的 `>` 產生的檔案可能是 UTF-16，會讀不到設定。
 
-```env
-# Apify API Token 設定
-# 可以設定多個 Token，系統會隨機選擇使用
-APIFY_TOKEN_1=apify_api_your_actual_token_1
-APIFY_TOKEN_2=apify_api_your_actual_token_2
-APIFY_TOKEN_3=apify_api_your_actual_token_3
-# ... 最多可設定 20 個
-
-# 媒體儲存路徑
-MEDIA_FOLDER_PATH=E:/your_actual_path/SocialMedia/
-
-# 資料庫設定
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=your_actual_username
-DB_PASSWORD=your_actual_password
-DB_NAME=crawler
-
-# Discord 通知設定（選用）
-DISCORD_WEBHOOK_URL=your_actual_discord_webhook_url
-```
-
-### 步驟 3: 設定帳號列表（選用）
-
-如果您要使用每日收集功能，需要設定帳號列表：
+## 3. 建立資料表
 
 ```bash
-# 複製帳號配置範本
+mysql -u your_user -p -e "CREATE DATABASE IF NOT EXISTS crawler CHARACTER SET utf8mb4"
+mysql -u your_user -p < init_unified_database.sql
+```
+
+如果 `DB_NAME` 不是 `crawler`，請一併修改 SQL 檔開頭的 `USE crawler;`。
+
+## 4. 設定帳號清單
+
+每日收集（`--mode daily`）會讀取 `accounts.txt`：
+
+```bash
 cp accounts.example.txt accounts.txt
-
-# 編輯 accounts.txt，填入要收集的社群媒體帳號
 ```
 
-### 步驟 4: 完成！
+```ini
+[instagram]
+nasa
+natgeo
 
-現在您可以開始使用系統了：
+[threads]
+zuck
+```
+
+平台是否啟用、每次抓取的數量，在 [config/platform_config.py](config/platform_config.py) 的 `PLATFORM_SETTINGS` 調整。Facebook 預設未啟用。
+
+## 5. 驗證
+
+先收集一個帳號，確認 Token、資料庫與媒體資料夾都正常（會用掉少量 Apify 額度）：
 
 ```bash
-# 測試設定是否正確
-python main.py --mode interactive
-
-# 執行每日收集
-python main.py --mode daily
+python main.py --mode single --platform instagram --username nasa --post-limit 1 --reel-limit 0 --story-limit 0
 ```
 
----
+最後一行顯示「收集完成: 成功 1」即表示設定完成。
 
-## 📁 機敏檔案清單
+## 6. 排程
 
-以下檔案包含機敏資訊，**請勿上傳到 Git**：
+在 Windows 工作排程器建立每日工作，執行：
 
-- `.env` - 環境變數設定檔（包含 API Token、資料庫密碼等）
-- `accounts.txt` - 要收集的帳號列表
-- `sql_config.txt` - 舊版資料庫設定檔（已棄用，但仍支援）
-- `Discord.txt` - 舊版 Discord 通知設定檔（已棄用，但仍支援）
-
-這些檔案已被加入 `.gitignore`，不會被 Git 追蹤。
-
----
-
-
-**新版（推薦）：**
-在 `.env` 檔案中設定：
-```env
-APIFY_TOKEN_1=apify_api_xxxxx
-APIFY_TOKEN_2=apify_api_yyyyy
-MEDIA_FOLDER_PATH=E:/path/to/media/
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=your_user
-DB_PASSWORD=your_password
-DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/xxxxx
+```powershell
+python C:\path\to\MediaCollect\main.py --mode daily
 ```
 
----
+不需要設定工作目錄。限時動態 24 小時後就會消失，請至少每天執行一次。
 
-## ✅ 驗證設定
+執行結果可從三個地方確認：
 
-執行以下命令驗證設定是否正確：
+- Discord 通知：只在有失敗或部分失敗時發送
+- `logs/MediaCollect_YYYY-MM-DD.log`：保留 30 天
+- 資料表 `collection_history`：`error_message` 有內容就代表有資料沒抓到
 
-```python
-# 測試環境變數是否載入
-python -c "from dotenv import load_dotenv; import os; load_dotenv(); print('APIFY_TOKEN:', 'OK' if os.getenv('APIFY_TOKEN_1') else 'NOT SET'); print('DB_HOST:', 'OK' if os.getenv('DB_HOST') else 'NOT SET')"
-```
+## 不要上傳到 Git 的檔案
 
-如果看到 "OK"，表示設定成功！
+`.env`（Token 與密碼）和 `accounts.txt`（帳號清單）已列在 `.gitignore`。
 
----
+## 常見問題
 
-## 🔒 安全建議
+**出現「未設定 Apify Token」**
+確認 `.env` 放在專案根目錄、檔案是 UTF-8，而且變數名稱是 `APIFY_TOKEN_1`。
 
-1. **永遠不要將 `.env` 檔案上傳到 Git**
-2. **定期更換 API Token**
-3. **使用強密碼**
-4. **限制資料庫使用者權限**（只給必要的權限）
-5. **備份您的 `.env` 檔案**（但要存放在安全的地方）
+**出現「缺少資料庫設定」**
+依訊息列出的名稱，在 `.env` 補上對應的變數。
 
----
+**只想抓貼文，不抓限時動態**
+在 `PLATFORM_SETTINGS` 把 `story_limit` 設為 `0`。任何 limit 設為 `0` 都代表略過該類內容。
 
-## ❓ 常見問題
-
-### Q: 我可以同時使用舊版和新版設定嗎？
-
-A: 可以！系統優先使用環境變數（新版），如果找不到環境變數，會退回使用設定檔（舊版）。這樣可以平滑過渡。
-
-### Q: 為什麼要使用 .env 檔案？
-
-A: 使用 `.env` 檔案有以下好處：
-- 機敏資訊不會被上傳到 Git
-- 不同環境（開發、測試、正式）可以使用不同的設定
-- 更容易管理和更新設定
-- 符合業界最佳實踐
-
-### Q: 我忘記備份 .env 檔案就重裝系統了怎麼辦？
-
-A: 您需要重新填寫所有設定。建議將 `.env` 檔案備份到：
-- 加密的雲端硬碟
-- 密碼管理器（如 1Password、Bitwarden）
-- 加密的外接硬碟
-
-### Q: 團隊協作時如何分享設定？
-
-A: **不要直接分享 `.env` 檔案**！建議：
-1. 透過安全管道（如加密通訊軟體）單獨分享
-2. 使用企業級密鑰管理服務（如 AWS Secrets Manager、Azure Key Vault）
-3. 每個團隊成員使用自己的 API Token
-
----
-
-## 📞 需要協助？
-
-如果您在設定過程中遇到問題，請查看：
-- [主要 README](README.md)
-- [架構說明](ARCHITECTURE.md)
-- [GitHub Issues](../../issues)
-
+其他用法請看 [README](README.md)，程式架構請看 [ARCHITECTURE](ARCHITECTURE.md)。

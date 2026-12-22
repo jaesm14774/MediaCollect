@@ -14,8 +14,6 @@ class PlatformType(Enum):
     FACEBOOK = "facebook"
     TWITTER = "twitter"
     THREADS = "threads"
-    TIKTOK = "tiktok"
-    YOUTUBE = "youtube"
 
 
 class MediaType(Enum):
@@ -207,8 +205,8 @@ class SocialPost:
             'location_id': self.location_id,
             'latitude': self.latitude,
             'longitude': self.longitude,
-            'hashtags': ','.join(self.hashtags) if self.hashtags else None,
-            'mentions': ','.join(self.mentions) if self.mentions else None,
+            'hashtags': ','.join(map(str, self.hashtags)) if self.hashtags else None,
+            'mentions': ','.join(map(str, self.mentions)) if self.mentions else None,
             'created_at': self.created_at,
             'updated_at': self.updated_at,
             'expires_at': self.expires_at,
@@ -247,57 +245,77 @@ class HashtagPost(SocialPost):
 
 
 @dataclass
-class CollectionResult:
-    """收集結果"""
+class BaseResult:
+    """
+    收集結果的共用欄位
+
+    success 表示主要流程是否完成；success 為 True 但 errors 不為空，
+    代表部分內容（例如限時動態）抓取、儲存或下載失敗。
+    """
     platform: PlatformType
     success: bool
-    user: Optional[PlatformUser] = None
     posts: List[SocialPost] = field(default_factory=list)
-    stories: List[SocialPost] = field(default_factory=list)
-    error_message: Optional[str] = None
-    collected_at: datetime = field(default_factory=datetime.now)
-    started_at: Optional[datetime] = None       # 開始時間
-    finished_at: Optional[datetime] = None      # 完成時間
-    duration_seconds: Optional[int] = None      # 執行時長（秒）
-    
-    def __str__(self) -> str:
-        if self.success:
-            duration_str = f"{self.duration_seconds}秒" if self.duration_seconds else "N/A"
-            return (
-                f"收集成功 [{self.platform.value}]\n"
-                f"  使用者: {self.user.username if self.user else 'N/A'}\n"
-                f"  貼文數: {len(self.posts)}\n"
-                f"  限時動態數: {len(self.stories)}\n"
-                f"  執行時長: {duration_str}\n"
-                f"  收集時間: {self.collected_at.strftime('%Y-%m-%d %H:%M:%S')}"
-            )
-        else:
-            return f"收集失敗 [{self.platform.value}]: {self.error_message}"
+    errors: List[str] = field(default_factory=list)
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+    @property
+    def is_partial(self) -> bool:
+        """主要流程完成，但有部分內容失敗"""
+        return self.success and bool(self.errors)
+
+    @property
+    def error_message(self) -> Optional[str]:
+        return '; '.join(self.errors) or None
+
+    @property
+    def duration_seconds(self) -> Optional[int]:
+        if not self.started_at or not self.finished_at:
+            return None
+        return int((self.finished_at - self.started_at).total_seconds())
+
+    @property
+    def status_text(self) -> str:
+        if not self.success:
+            return '失敗'
+        return '部分失敗' if self.errors else '成功'
+
+    def _format(self, *lines: str) -> str:
+        parts = [f"收集{self.status_text} [{self.platform.value}]", *lines]
+        if self.duration_seconds is not None:
+            parts.append(f"執行時長: {self.duration_seconds} 秒")
+        parts.extend(f"錯誤: {error}" for error in self.errors)
+        return '\n  '.join(parts)
 
 
 @dataclass
-class HashtagCollectionResult:
-    """Hashtag 收集結果"""
-    platform: PlatformType
-    hashtag: str
-    success: bool
-    posts: List[HashtagPost] = field(default_factory=list)
-    error_message: Optional[str] = None
-    collected_at: datetime = field(default_factory=datetime.now)
-    started_at: Optional[datetime] = None
-    finished_at: Optional[datetime] = None
-    duration_seconds: Optional[int] = None
-    
-    def __str__(self) -> str:
-        if self.success:
-            duration_str = f"{self.duration_seconds}秒" if self.duration_seconds else "N/A"
-            return (
-                f"Hashtag 收集成功 [{self.platform.value}]\n"
-                f"  Hashtag: #{self.hashtag}\n"
-                f"  貼文數: {len(self.posts)}\n"
-                f"  執行時長: {duration_str}\n"
-                f"  收集時間: {self.collected_at.strftime('%Y-%m-%d %H:%M:%S')}"
-            )
-        else:
-            return f"Hashtag 收集失敗 [{self.platform.value}] #{self.hashtag}: {self.error_message}"
+class CollectionResult(BaseResult):
+    """使用者收集結果"""
+    username: str = ''
+    user: Optional[PlatformUser] = None
+    stories: List[SocialPost] = field(default_factory=list)
 
+    @property
+    def target(self) -> str:
+        return self.username
+
+    def __str__(self) -> str:
+        return self._format(
+            f"使用者: {self.username}",
+            f"貼文數: {len(self.posts)}",
+            f"限時動態數: {len(self.stories)}",
+        )
+
+
+@dataclass
+class HashtagCollectionResult(BaseResult):
+    """Hashtag 收集結果；多個 hashtag 以逗號分隔"""
+    hashtag: str = ''
+    stories: List[SocialPost] = field(default_factory=list)  # 固定為空，讓兩種結果可共用流程
+
+    @property
+    def target(self) -> str:
+        return f"hashtag_{self.hashtag}"
+
+    def __str__(self) -> str:
+        return self._format(f"Hashtag: {self.hashtag}", f"貼文數: {len(self.posts)}")

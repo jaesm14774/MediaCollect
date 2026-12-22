@@ -1,20 +1,23 @@
+"""Discord Webhook 通知"""
 import requests
-import json
 
-def notify(webhook_url, msg, file_path=None):
-    if file_path:
-        with open(file_path, 'rb') as file:
-            files = {
-                'payload_json': (None, json.dumps({"content": msg})),
-                'image.png': file
-            }
-            response = requests.post(webhook_url, files=files)
-    else:
-        data = {"content": msg}
-        response = requests.post(webhook_url, data=data)
-    
-    if response.status_code in [200, 201, 202, 203, 204]:
-        print(f"{'File' if file_path else 'Message'} sent successfully.")
-    else:
-        print(f"Failed to send the {'file' if file_path else 'message'}.")
-        print(response.text)
+from lib.logger import get_logger
+
+logger = get_logger('Discord')
+
+MAX_CONTENT_LENGTH = 2000
+
+
+def notify(webhook_url: str, message: str, timeout: int = 10) -> bool:
+    """發送訊息；失敗只記錄日誌，不影響收集流程"""
+    if len(message) > MAX_CONTENT_LENGTH:
+        message = message[:MAX_CONTENT_LENGTH - 1] + '…'
+    try:
+        response = requests.post(webhook_url, json={'content': message}, timeout=timeout)
+    except requests.RequestException as error:
+        # 例外訊息可能包含 webhook 網址，只記錄類型
+        logger.error(f"通知發送失敗: {type(error).__name__}")
+        return False
+    if not response.ok:
+        logger.error(f"通知發送失敗: HTTP {response.status_code}")
+    return response.ok
