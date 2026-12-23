@@ -72,6 +72,8 @@ Point Windows Task Scheduler or cron at `python /path/to/MediaCollect/main.py --
 
 Stories disappear after 24 hours, so run at least once a day.
 
+`daily`, `batch` and `all` fetch the Instagram stories of all accounts together, up to 50 per actor run, because that actor charges for each start. `single` starts it once per user, so prefer a batch mode for several accounts.
+
 ## Supported platforms
 
 | Platform | Users | Hashtags | Time range | Enabled by default |

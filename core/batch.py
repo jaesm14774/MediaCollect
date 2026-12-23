@@ -3,7 +3,7 @@ import random
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from config.platform_config import (
     BATCH_DELAY_MAX, BATCH_DELAY_MIN, BATCH_SIZE, MAX_DELAY, MIN_DELAY,
@@ -13,7 +13,11 @@ from lib.logger import get_logger
 
 logger = get_logger('Batch')
 
-Task = Tuple[str, str]  # (平台, 使用者名稱)
+
+class Task(NamedTuple):
+    platform: str
+    username: str
+    prefetched: Optional[Dict[str, Any]] = None  # 批次開始前已抓取的內容；會傳給子進程
 
 
 @dataclass(frozen=True)

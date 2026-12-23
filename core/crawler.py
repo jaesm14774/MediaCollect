@@ -12,12 +12,12 @@ from typing import Callable, Dict, List, Optional, Union
 from config.platform_config import DISCORD_WEBHOOK_URL, MEDIA_FOLDER_PATH, get_platform_setting
 from core import batch, run_log
 from core.apify_runner import ApifyRunner, get_default_runner
-from core.base_collector import BaseCollector
+from core.base_collector import BaseCollector, Prefetched
 from core.batch import Outcome, Task
 from core.data_models import BaseResult, CollectionResult, HashtagCollectionResult, PlatformType
 from core.database_manager import DatabaseManager
 from core.errors import StorageError
-from core.factory import create_collector, create_hashtag_collector
+from core.factory import create_collector, create_hashtag_collector, get_collector_class
 from core.options import CollectOptions
 from lib.discord_notify import notify
 from lib.logger import get_logger
@@ -56,12 +56,14 @@ class SocialMediaCrawler:
     # ------------------------------------------------------------------
 
     def collect_user(
-        self, platform: str, username: str, options: Optional[CollectOptions] = None
+        self, platform: str, username: str, options: Optional[CollectOptions] = None,
+        prefetched: Optional[Prefetched] = None,
     ) -> CollectionResult:
-        """收集單一使用者；options 省略時使用平台設定"""
+        """收集單一使用者；options 省略時使用平台設定，prefetched 為批次已先抓取的內容"""
         with run_log.log_target(platform, username):
             logger.info(f"[{platform}] 開始收集使用者: {username}")
-            collector = create_collector(platform, username, runner=self.runner)
+            collector = create_collector(
+                platform, username, runner=self.runner, prefetched=prefetched)
             result = collector.collect_all(options or CollectOptions.for_platform(platform))
             self._persist(result, collector, get_platform_setting(platform, 'download_media', True))
             return result
@@ -151,11 +153,16 @@ class SocialMediaCrawler:
         """
         outcomes = []
         for platform, usernames in targets.items():
-            tasks = [(platform, name) for name in random.sample(usernames, len(usernames))]
-            if not tasks:
+            if not usernames:
                 logger.warning(f"[{platform}] 沒有要處理的使用者")
                 continue
-            logger.info(f"[{platform}] 批次收集 {len(tasks)} 個使用者")
+            logger.info(f"[{platform}] 批次收集 {len(usernames)} 個使用者")
+            prefetched = get_collector_class(platform).prefetch(
+                usernames, CollectOptions.for_platform(platform), self.runner)
+            tasks = [
+                Task(platform, name, prefetched.get(name))
+                for name in random.sample(usernames, len(usernames))
+            ]
             if processes:
                 outcomes += batch.run_processes(
                     tasks, _collect_in_process, processes,
@@ -167,9 +174,9 @@ class SocialMediaCrawler:
         return outcomes
 
     def _collect_task(self, task: Task) -> Outcome:
-        platform, username = task
+        platform, username, prefetched = task
         try:
-            result = self.collect_user(platform, username)
+            result = self.collect_user(platform, username, prefetched=prefetched)
         except Exception as error:
             with run_log.log_target(platform, username):
                 logger.exception(f"[{platform}] 處理 {username} 時發生未預期的錯誤")

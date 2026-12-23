@@ -3,15 +3,21 @@ from datetime import timedelta
 from typing import Any, Dict, List, Optional, Type, TypeVar
 
 from config.platform_config import APIFY_ACTORS
-from core.base_collector import CollectStep, HashtagCollector, UserCollector
+from core.apify_runner import ActorResult, ApifyRunner
+from core.base_collector import CollectStep, HashtagCollector, Prefetched, UserCollector
 from core.data_models import (
     ContentType, HashtagPost, MediaItem, MediaType, PlatformType, PlatformUser, SocialPost,
 )
+from core.errors import CollectError
 from core.options import CollectOptions
 from core.parsing import dump_raw, extract_hashtags, first, parse_datetime
+from lib.logger import get_logger
 
 ACTORS = APIFY_ACTORS['instagram']
 DEFAULT_NEWER_THAN = '7 day'
+STORY_USERS_PER_RUN = 50  # 限時動態 Actor 單次可接受的帳號數
+
+logger = get_logger('Instagram')
 
 P = TypeVar('P', bound=SocialPost)
 
@@ -32,7 +38,7 @@ class InstagramCollector(UserCollector):
         if options.post_limit:
             steps.append(CollectStep('貼文', lambda: self.fetch_posts(options)))
         if options.reel_limit:
-            steps.append(CollectStep('Reels', lambda: self.fetch_reels(options.reel_limit)))
+            steps.append(CollectStep('Reels', lambda: self.fetch_reels(options)))
         if options.story_limit != 0:
             steps.append(CollectStep(
                 '限時動態', lambda: self.fetch_stories(options.story_limit), is_story=True))
@@ -45,25 +51,43 @@ class InstagramCollector(UserCollector):
             'addParentData': True,
             'skipPinnedPosts': True,
         }
-        if options.posts_newer_than:
-            run_input['onlyPostsNewerThan'] = options.posts_newer_than
-        elif not options.posts_older_than:
-            run_input['onlyPostsNewerThan'] = DEFAULT_NEWER_THAN
+        newer_than = _newer_than(options)
+        if newer_than:
+            run_input['onlyPostsNewerThan'] = newer_than
         if options.posts_older_than:
             run_input['onlyPostsOlderThan'] = options.posts_older_than
         return self.fetch_items(ACTORS['post'], run_input, parse_post)
 
-    def fetch_reels(self, limit: int) -> List[SocialPost]:
-        return self.fetch_items(ACTORS['reel'], {
+    def fetch_reels(self, options: CollectOptions) -> List[SocialPost]:
+        run_input = {
             'username': [self.username],
-            'resultsLimit': limit,
+            'resultsLimit': options.reel_limit,
             'skipPinnedPosts': True,
             'includeSharesCount': True,
-        }, parse_reel)
+        }
+        newer_than = _newer_than(options)
+        if newer_than:
+            run_input['onlyPostsNewerThan'] = newer_than
+        return self.fetch_items(ACTORS['reel'], run_input, parse_reel)
 
     def fetch_stories(self, limit: Optional[int] = None) -> List[SocialPost]:
         stories = self.fetch_items(ACTORS['story'], {'usernames': [self.username]}, parse_story)
         return stories[:limit]
+
+    @classmethod
+    def prefetch(
+        cls, usernames: List[str], options: CollectOptions, runner: ApifyRunner
+    ) -> Dict[str, Prefetched]:
+        """限時動態 Actor 每次啟動都收費，因此一次抓完所有帳號"""
+        if options.story_limit == 0:
+            return {}
+        names = list(dict.fromkeys(usernames))
+        results: Dict[str, Prefetched] = {}
+        for start in range(0, len(names), STORY_USERS_PER_RUN):
+            chunk = names[start:start + STORY_USERS_PER_RUN]
+            for name, result in _fetch_stories_of(chunk, runner).items():
+                results[name] = {ACTORS['story']: result}
+        return results
 
 
 class InstagramHashtagCollector(HashtagCollector):
@@ -83,6 +107,44 @@ class InstagramHashtagCollector(HashtagCollector):
         if post:
             post.hashtag = first(raw, 'hashtag', 'queryHashtag', default=self.hashtags[0])
         return post
+
+
+def _newer_than(options: CollectOptions) -> Optional[str]:
+    """貼文與 Reels 的起始時間；兩端都未指定時只抓近期內容，避免重複付費抓取舊內容"""
+    if options.posts_newer_than or options.posts_older_than:
+        return options.posts_newer_than
+    return DEFAULT_NEWER_THAN
+
+
+def _fetch_stories_of(usernames: List[str], runner: ApifyRunner) -> Dict[str, ActorResult]:
+    """
+    以一次執行抓取多位使用者的限時動態，再依帳號分開
+
+    無法判斷錯誤屬於哪個帳號，因此記在每一位使用者上。失敗時不改為逐一抓取，否則啟動費會乘上帳號數。
+    """
+    try:
+        run = runner.run(ACTORS['story'], {'usernames': usernames})
+    except CollectError as error:
+        run = ActorResult(error=str(error))
+    except Exception as error:
+        logger.exception("批次抓取限時動態時發生未預期的錯誤")
+        run = ActorResult(error=f"{type(error).__name__}: {error}")
+
+    items: Dict[str, List[Dict[str, Any]]] = {name.lower(): [] for name in usernames}
+    unmatched = 0
+    for raw in run.items:
+        owner = str(raw.get('username') or '').lower()
+        if owner in items:
+            items[owner].append(raw)
+        else:
+            unmatched += 1
+
+    errors = [run.error] if run.error else []
+    if unmatched:
+        errors.append(f"{ACTORS['story']} 有 {unmatched} 筆無法對應到帳號")
+    error = '; '.join(errors) or None
+    logger.info(f"批次抓取 {len(usernames)} 個帳號的限時動態: {len(run.items)} 筆")
+    return {name: ActorResult(items=items[name.lower()], error=error) for name in usernames}
 
 
 # ============================================================================

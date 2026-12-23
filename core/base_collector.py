@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, TypeVar, Union
 
-from core.apify_runner import ApifyRunner, get_default_runner
+from core.apify_runner import ActorResult, ApifyRunner, get_default_runner
 from core.data_models import (
     CollectionResult, HashtagCollectionResult, HashtagPost, MediaItem, MediaType,
     PlatformType, PlatformUser, SocialPost,
@@ -28,6 +28,7 @@ logger = get_logger('Collector')
 
 T = TypeVar('T')
 Parser = Callable[[Dict[str, Any]], Optional[T]]
+Prefetched = Dict[str, ActorResult]  # {Actor ID: 該使用者的結果}
 
 
 @dataclass
@@ -70,6 +71,9 @@ class BaseCollector(ABC):
     def media_folder(self) -> str:
         """媒體儲存的子資料夾名稱"""
 
+    def run_actor(self, actor_id: str, run_input: Dict[str, Any]) -> ActorResult:
+        return self.runner.run(actor_id, run_input)
+
     def fetch_items(self, actor_id: str, run_input: Dict[str, Any], parser: Parser) -> List[T]:
         """
         執行 Actor 並逐筆解析；parser 回傳 None 表示略過該筆
@@ -77,7 +81,7 @@ class BaseCollector(ABC):
         完全沒有可用資料且來源回報錯誤時丟出 FetchError；
         取得部分資料時保留資料，並將錯誤記入本次結果。
         """
-        result = self.runner.run(actor_id, run_input)
+        result = self.run_actor(actor_id, run_input)
         if result.error and not result.items:
             raise FetchError(result.error)
         if result.error:
@@ -134,9 +138,27 @@ class UserCollector(BaseCollector):
 
     supports_time_range: ClassVar[bool] = True
 
-    def __init__(self, username: str, **kwargs: Any):
+    def __init__(self, username: str, prefetched: Optional[Prefetched] = None, **kwargs: Any):
         super().__init__(**kwargs)
         self.username = username
+        self.prefetched = prefetched or {}
+
+    @classmethod
+    def prefetch(
+        cls, usernames: List[str], options: CollectOptions, runner: ApifyRunner
+    ) -> Dict[str, Prefetched]:
+        """
+        批次開始前，一次抓取多位使用者的內容；回傳 {使用者名稱: 預先抓取的結果}
+
+        適用於每次啟動都要收費的 Actor。失敗時應回傳帶有 error 的 ActorResult，不要丟出例外。
+        """
+        return {}
+
+    def run_actor(self, actor_id: str, run_input: Dict[str, Any]) -> ActorResult:
+        """已預先抓取的內容直接使用，不再呼叫 Actor"""
+        if actor_id in self.prefetched:
+            return self.prefetched[actor_id]
+        return super().run_actor(actor_id, run_input)
 
     @property
     def media_folder(self) -> str:
