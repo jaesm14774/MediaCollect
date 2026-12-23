@@ -116,7 +116,8 @@ class InstagramHighlightCollector(ExtraCollector):
     精選限時動態
 
     列出精選幾乎免費，取得內容則按則收費，因此先列出清單，有新的精選才抓取內容。
-    新的精選排在最前面；平常只檢查前 highlight_limit 個，更早的精選以 full 補抓。
+    清單大致依最近更新排序，因此新精選通常在最前面；平常只檢查前 highlight_limit 個，
+    其餘以 full 補抓。
     """
 
     platform = PlatformType.INSTAGRAM

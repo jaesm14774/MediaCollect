@@ -80,7 +80,7 @@ Stories disappear after 24 hours, so run at least once a day.
 
 After the normal collection, `daily` also fetches content that does not need a daily check. The kinds and the days between two attempts are set by `extras` in `PLATFORM_SETTINGS`; remove a kind to turn it off. A failed attempt also counts, so a broken actor is not paid for every day. `--mode extras` ignores the interval.
 
-- **Highlights**: listed first, which costs next to nothing. Content costs about $0.0035 per story, so only the first `highlight_limit` highlights are checked, and only when one of them is not in the database yet. Older ones are reported in the log. Stories added later to a stored highlight are not looked for.
+- **Highlights**: listed first, which costs next to nothing. Content costs about $0.0035 per story, so only the first `highlight_limit` highlights are checked, and only when one of them is not in the database yet. The list is roughly ordered by last update, so a new highlight can be missed if two older ones were updated after it. The log shows how many are not stored yet. Stories added later to a stored highlight are not looked for.
   To fetch every old highlight of a user once:
 
   ```bash
