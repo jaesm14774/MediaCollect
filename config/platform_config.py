@@ -66,7 +66,7 @@ PLATFORM_SETTINGS: Dict[str, Dict[str, Any]] = {
         'enabled': True,
         'post_limit': 20,           # 免費方案每次最多 20 篇
         'download_media': True,
-        'hashtag_sort': 'Top',      # Hashtag 搜尋排序: "Latest" 或 "Top"
+        'hashtag_sort': 'top',      # Hashtag 搜尋排序: "latest" 或 "top"
     },
     'threads': {
         'enabled': True,
@@ -110,7 +110,7 @@ APIFY_ACTORS: Dict[str, Dict[str, str]] = {
     },
     'twitter': {
         'post': 'danek/twitter-scraper',
-        'hashtag': 'xtdata/twitter-x-scraper',
+        'hashtag': 'pro100chok/x-twitter-all-in-one-scraper',
     },
     'threads': {
         'profile': 'apify/threads-profile-api-scraper',

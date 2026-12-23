@@ -5,6 +5,7 @@ import pytest
 from config.platform_config import APIFY_ACTORS
 from core.apify_runner import classify
 from core.data_models import ContentType, MediaType
+from core.errors import CollectError
 from core.factory import create_collector, create_hashtag_collector
 from core.options import CollectOptions
 from platforms import instagram_collector, threads_collector, twitter_collector
@@ -53,18 +54,6 @@ def test_facebook_timestamp_in_seconds():
     assert post.media_items[0].url == 'p'
 
 
-def test_twitter_picks_best_video():
-    tweet = twitter_collector.parse_tweet({
-        'id': 1, 'author': {'screen_name': 'demo'}, 'entities': {'hashtags': [{'text': 'a'}]},
-        'extended_entities': {'media': [{'type': 'video', 'video_info': {'variants': [
-            {'content_type': 'application/x-mpegURL', 'url': 'm3u8'},
-            {'content_type': 'video/mp4', 'bitrate': 1, 'url': 'low'},
-            {'content_type': 'video/mp4', 'bitrate': 9, 'url': 'high'}]}}]},
-    })
-    assert tweet.media_items[0].url == 'high'
-    assert tweet.hashtags == ['a'] and tweet.author_username == 'demo'
-
-
 def make_tweet(tweet_id, **overrides):
     return {
         'tweet_id': tweet_id, 'created_at': 'Tue Dec 22 14:51:01 +0000 2026', 'text': 'hi @bob',
@@ -79,6 +68,7 @@ def test_twitter_timeline_tweet():
     tweet = twitter_collector.parse_timeline_tweet(make_tweet('1', media={
         'photo': [{'media_url_https': 'https://x/a.jpg', 'sizes': {'w': 6, 'h': 4}}],
         'video': [{'media_url_https': 'thumb', 'duration': 9923, 'variants': [
+            {'content_type': 'application/x-mpegURL', 'url': 'm3u8'},
             {'content_type': 'video/mp4', 'bitrate': 1, 'url': 'low'},
             {'content_type': 'video/mp4', 'bitrate': 9, 'url': 'high'}]}],
     }))
@@ -89,6 +79,13 @@ def test_twitter_timeline_tweet():
     assert (tweet.view_count, tweet.bookmark_count) == (189, 4)
     assert tweet.created_at == datetime(2026, 12, 22, 14, 51, 1)
     assert tweet.mentions == ['bob'] and tweet.post_url == 'https://x.com/DEMO/status/1'
+
+
+def test_twitter_timeline_video_without_mp4():
+    tweet = twitter_collector.parse_timeline_tweet(make_tweet('1', media={'video': [
+        {'variants': [{'content_type': 'video/mp4'}]},
+        {'variants': [{'content_type': 'video/mp4'}, {'content_type': 'application/x-mpegURL', 'url': 'm3u8'}]}]}))
+    assert [item.url for item in tweet.media_items] == ['m3u8']
 
 
 def test_twitter_profile_and_tweets_share_one_run():
@@ -159,6 +156,40 @@ def test_threads_without_recent_posts(notice, success):
     assert len(runner.calls) == 1
 
 
+def make_found_tweet(tweet_id, **overrides):
+    return {
+        'type': 'post', 'id': tweet_id, 'url': f'https://x.com/DEMO/status/{tweet_id}', 'text': 'hi #a',
+        'createdAt': '2026-12-06T15:48:09Z', 'likeCount': 11, 'replyCount': 2, 'repostCount': 3,
+        'viewCount': 189, 'authorId': '7', 'username': 'DEMO', 'author': {'name': 'Demo'},
+        'hashtags': ['a'], 'mentions': [{'username': 'bob', 'id': '8'}], **overrides,
+    }
+
+
+def test_twitter_hashtag_post():
+    post = twitter_collector.parse_hashtag_post(make_found_tweet('1', media=[
+        {'type': 'photo', 'url': 'https://x/a.jpg', 'width': 6, 'height': 4},
+        {'type': 'video', 'url': 'thumb', 'videoUrl': 'v', 'durationMs': 177000}]))
+    photo, video = post.media_items
+    assert (photo.media_type, photo.url, photo.width) == (MediaType.IMAGE, 'https://x/a.jpg?name=orig', 6)
+    assert (video.media_type, video.url, video.thumbnail_url, video.duration) == (
+        MediaType.VIDEO, 'v', 'thumb', 177)
+    assert (post.like_count, post.comment_count, post.share_count, post.view_count) == (11, 2, 3, 189)
+    assert post.bookmark_count is None  # 來源省略的欄位
+    assert (post.author_username, post.author_display_name, post.mentions) == ('DEMO', 'Demo', ['bob'])
+    assert post.created_at == datetime(2026, 12, 6, 15, 48, 9)
+
+
+def test_twitter_hashtag_search_uses_exact_utc_range():
+    queries = ['#a since_time:1796083200 until_time:1796256000', '#b since_time:1796083200 until_time:1796256000']
+    actor = APIFY_ACTORS['twitter']['hashtag']
+    runner = FakeRunner({actor: [make_found_tweet('1'), {'type': 'user', 'id': '2'}]})
+    result = create_hashtag_collector('twitter', 'a,b', runner=runner, results_limit=30).collect_hashtag(
+        '2026-12-01', '2026-12-03')
+    assert runner.calls == [(actor, {
+        'scrapeType': 'search', 'targets': queries, 'maxItems': 30, 'searchType': 'top'})]
+    assert [post.post_id for post in result.posts] == ['1']
+
+
 def test_threads_hashtag_video():
     post = threads_collector.parse_hashtag_post(
         {'id': '1', 'created_at': 1760467224, 'media': [{'url': 'thumb', 'video_url': 'v'}]})
@@ -172,3 +203,8 @@ def test_hashtag_collectors_accept_comma_separated_tags():
         result = create_hashtag_collector(platform, '#a, b', runner=runner).collect_hashtag()
         assert result.success and result.hashtag == 'a,b'
         assert runner.calls[0][0] == APIFY_ACTORS[platform]['hashtag']
+
+
+def test_hashtag_limit_must_be_positive():
+    with pytest.raises(CollectError):
+        create_hashtag_collector('twitter', 'a', runner=FakeRunner({}), results_limit=0)

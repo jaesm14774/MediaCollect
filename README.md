@@ -103,7 +103,7 @@ Limits of the X and Threads actors:
 
 - **X**: each run returns at most the 20 latest tweets on the Apify free plan. The profile is read from the author of those tweets, so it has no bio or following count, and an account without tweets is reported as failed. A time range uses the actor's search instead, which returns no view counts and sometimes no like counts; counts that are already stored are kept.
 - **Threads**: `profile_interval_days` sets how often the profile is fetched, because it costs more than the posts of a normal day. Posts of the last 3 days are fetched again on every run, which updates their counts. Private accounts cannot be collected.
-- **X hashtags** use a different actor, `xtdata/twitter-x-scraper`. It returned no data when last checked in December 2026.
+- **X hashtags** use a different actor. `--results-limit` applies to each hashtag, but one search often stops after 20 to 90 tweets even when the limit is higher. To get more, split the period into short intervals with `batch_time_collector.py`, for example `--split-strategy days --interval-size 1`. Dates are in UTC. A search normally takes under a minute, but can take about three when the actor has to switch its connection.
 
 The actors in use are listed under `APIFY_ACTORS` in [config/platform_config.py](config/platform_config.py).
 

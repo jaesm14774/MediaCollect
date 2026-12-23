@@ -246,6 +246,8 @@ class HashtagCollector(BaseCollector):
         self.hashtags = normalize_hashtags(hashtag)
         if not self.hashtags:
             raise CollectError("Hashtag 不能為空")
+        if results_limit < 1:  # 部分 Actor 將 0 視為沒有上限，會產生大量費用
+            raise CollectError("結果數量必須大於 0")
         self.results_type = results_type
         self.results_limit = results_limit
 
@@ -270,6 +272,8 @@ class HashtagCollector(BaseCollector):
         try:
             result.posts = self.fetch_hashtag_posts(start_date, end_date)
             result.success = True
+            if not result.posts:
+                logger.warning(f"沒有找到 hashtag 貼文: {result.hashtag}")
         except Exception as error:
             if not isinstance(error, FetchError):
                 logger.exception("Hashtag 抓取時發生未預期的錯誤")

@@ -1,4 +1,5 @@
 """Twitter(X) 收集器"""
+from datetime import timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from config.platform_config import APIFY_ACTORS, get_platform_setting
@@ -7,13 +8,15 @@ from core.data_models import (
     ContentType, HashtagPost, MediaItem, MediaType, PlatformType, PlatformUser, SocialPost,
 )
 from core.options import CollectOptions
-from core.parsing import dump_raw, first, parse_date, parse_datetime
+from core.parsing import dump_raw, parse_date, parse_datetime
 
 ACTORS = APIFY_ACTORS['twitter']
 
-
 # 免費方案每次固定最多取得 20 篇，設定更大的值也沒有作用
 TIMELINE_LIMIT = 20
+
+# 圖片的預設網址是縮小過的版本，加上此參數才是原始大小
+ORIGINAL_SIZE = '?name=orig'
 
 
 class TwitterCollector(UserCollector):
@@ -66,24 +69,19 @@ class TwitterCollector(UserCollector):
 
 
 class TwitterHashtagCollector(HashtagCollector):
-    """以關鍵字搜尋推文，支援時間範圍；多個 hashtag 各自搜尋"""
+    """搜尋 hashtag 推文，支援時間範圍（results_limit 為每個 hashtag 的上限）"""
 
     platform = PlatformType.TWITTER
     detect_image_extension = True
     supports_time_range = True
 
     def fetch_hashtag_posts(self, start_date=None, end_date=None) -> List[HashtagPost]:
-        posts = self.fetch_items(ACTORS['hashtag'], {
-            'searchTerms': [build_search_term(tag, start_date, end_date) for tag in self.hashtags],
+        return self.fetch_items(ACTORS['hashtag'], {
+            'scrapeType': 'search',
+            'targets': [build_hashtag_query(tag, start_date, end_date) for tag in self.hashtags],
             'maxItems': self.results_limit,
-            'sort': get_platform_setting('twitter', 'hashtag_sort', 'Top'),
-            'onlyImage': False,
-            'onlyQuote': False,
-            'onlyTwitterBlue': False,
-            'onlyVerifiedUsers': False,
-            'onlyVideo': False,
-        }, parse_tweet)
-        return [HashtagPost(**vars(post), hashtag=self.hashtags[0]) for post in posts]
+            'searchType': get_platform_setting('twitter', 'hashtag_sort', 'top'),
+        }, parse_hashtag_post)
 
 
 def build_search_term(term: str, newer_than: Optional[str], older_than: Optional[str]) -> str:
@@ -93,6 +91,15 @@ def build_search_term(term: str, newer_than: Optional[str], older_than: Optional
     if older_than:
         term += f' until:{parse_date(older_than):%Y-%m-%d}'
     return term
+
+
+def build_hashtag_query(tag: str, start_date: Optional[str], end_date: Optional[str]) -> str:
+    """時間條件使用 UTC 秒數；since/until 只能指定日期，結果會超出範圍約一天"""
+    query = f'#{tag}'
+    for operator, date in (('since_time', start_date), ('until_time', end_date)):
+        if date:
+            query += f' {operator}:{int(parse_date(date).replace(tzinfo=timezone.utc).timestamp())}'
+    return query
 
 
 # ============================================================================
@@ -117,7 +124,7 @@ def parse_author(raw: Dict[str, Any]) -> Optional[PlatformUser]:
 
 
 def parse_timeline_tweet(raw: Dict[str, Any]) -> Optional[SocialPost]:
-    """使用者推文；hashtag 搜尋使用不同的 Actor，見 parse_tweet"""
+    """使用者推文；hashtag 搜尋使用不同的 Actor，見 parse_hashtag_post"""
     if not raw.get('tweet_id'):
         return None
     author = raw.get('author') or raw.get('user_info') or {}  # 時間軸與搜尋的欄位名稱不同
@@ -154,108 +161,68 @@ def _parse_timeline_media(media: Dict[str, List[Dict[str, Any]]]) -> List[MediaI
             if kind == 'photo' and entry.get('media_url_https'):
                 size = entry.get('sizes') or {}
                 items.append(MediaItem(
-                    MediaType.IMAGE, f"{entry['media_url_https']}?name=orig",  # 預設網址是縮小過的版本
+                    MediaType.IMAGE, f"{entry['media_url_https']}{ORIGINAL_SIZE}",
                     width=size.get('w'), height=size.get('h')))
             elif entry.get('variants'):
-                item = _parse_media_entity({
-                    **entry, 'type': 'video',
-                    'video_info': {'variants': entry['variants'], 'duration_millis': entry.get('duration')},
-                })
-                items += [item] if item else []
+                video = _parse_timeline_video(entry)
+                items += [video] if video else []
     return items
 
 
-def parse_tweet(raw: Dict[str, Any]) -> Optional[SocialPost]:
-    """hashtag 搜尋結果"""
-    post_id = first(raw, 'id', 'tweetId', 'id_str')
-    if not post_id:
+def _parse_timeline_video(entry: Dict[str, Any]) -> Optional[MediaItem]:
+    """取位元率最高的 mp4；沒有 mp4 時退回第一個可用格式"""
+    variants = [item for item in entry['variants'] if item.get('url')]
+    if not variants:
+        return None
+    mp4 = [item for item in variants if item.get('content_type') == 'video/mp4']
+    best = max(mp4, key=lambda item: item.get('bitrate', 0)) if mp4 else variants[0]
+    return MediaItem(
+        MediaType.VIDEO, best['url'],
+        thumbnail_url=entry.get('media_url_https'), duration=_to_seconds(entry.get('duration')))
+
+
+def _to_seconds(millis: Optional[int]) -> Optional[float]:
+    return millis / 1000 if millis else None
+
+
+def _entity_values(entities: Optional[List[Dict[str, Any]]], key: str) -> List[Any]:
+    return [item.get(key) for item in entities or []]
+
+
+def parse_hashtag_post(raw: Dict[str, Any]) -> Optional[HashtagPost]:
+    """來源會省略沒有資料的欄位"""
+    if raw.get('type') != 'post' or not raw.get('id'):
         return None
     author = raw.get('author') or {}
-    entities = raw.get('entities') or {}
-    is_retweet = first(raw, 'isRetweet', 'retweeted')
-    return SocialPost(
+    return HashtagPost(
         platform=PlatformType.TWITTER,
-        post_id=str(post_id),
-        content_type=ContentType.RETWEET if is_retweet else ContentType.TWEET,
-        author_id=str(first(raw, 'authorId', 'user_id_str') or author.get('id_str', '')),
-        author_username=raw.get('username') or author.get('screen_name', ''),
-        author_display_name=raw.get('name') or author.get('name'),
-        text=first(raw, 'text', 'full_text', default=''),
+        post_id=str(raw['id']),
+        content_type=ContentType.RETWEET if raw.get('isRepost') else ContentType.TWEET,
+        author_id=raw.get('authorId', ''),
+        author_username=raw.get('username', ''),
+        author_display_name=author.get('name'),
+        text=raw.get('text', ''),
         language=raw.get('lang'),
-        media_items=parse_media(raw),
-        like_count=first(raw, 'likeCount', 'favorite_count', default=0),
-        comment_count=first(raw, 'replyCount', 'reply_count', default=0),
-        share_count=first(raw, 'retweetCount', 'retweet_count', default=0),
-        view_count=raw.get('viewCount', 0),
-        bookmark_count=first(raw, 'bookmarkCount', 'bookmark_count', default=0),
-        hashtags=raw.get('hashtags') or _entity_values(entities.get('hashtags'), 'text'),
-        mentions=raw.get('mentions') or _entity_values(entities.get('user_mentions'), 'screen_name'),
-        created_at=parse_datetime(first(raw, 'createdAt', 'created_at')),
-        post_url=first(raw, 'url', 'twitterUrl'),
+        media_items=[item for item in map(_parse_hashtag_media, raw.get('media') or []) if item],
+        like_count=raw.get('likeCount'),
+        comment_count=raw.get('replyCount'),
+        share_count=raw.get('repostCount'),
+        view_count=raw.get('viewCount'),
+        bookmark_count=raw.get('bookmarkCount'),
+        hashtags=raw.get('hashtags') or [],
+        mentions=_entity_values(raw.get('mentions'), 'username'),
+        created_at=parse_datetime(raw.get('createdAt')),
+        post_url=raw.get('url'),
         raw_data=dump_raw(raw),
     )
 
 
-def _entity_values(entities: Optional[List[Any]], key: str) -> List[Any]:
-    return [item.get(key) if isinstance(item, dict) else item for item in entities or []]
-
-
-def parse_media(raw: Dict[str, Any]) -> List[MediaItem]:
-    """優先順序: extended_entities（最完整）> entities > photos/videos 欄位"""
-    for source in ('extended_entities', 'entities'):
-        media = (raw.get(source) or {}).get('media')
-        if media:
-            return [item for item in map(_parse_media_entity, media) if item]
-    return [
-        *_parse_simple_media(raw.get('photos'), MediaType.IMAGE),
-        *_parse_simple_media(raw.get('videos'), MediaType.VIDEO),
-    ]
-
-
-def _parse_simple_media(entries: Optional[List[Any]], media_type: MediaType) -> List[MediaItem]:
-    items = []
-    for entry in entries or []:
-        entry = {'url': entry} if isinstance(entry, str) else entry
-        if entry.get('url'):
-            items.append(MediaItem(
-                media_type=media_type,
-                url=entry['url'],
-                thumbnail_url=entry.get('thumbnail'),
-                duration=entry.get('duration'),
-                width=entry.get('width'),
-                height=entry.get('height'),
-            ))
-    return items
-
-
-def _parse_media_entity(media: Dict[str, Any]) -> Optional[MediaItem]:
-    kind = media.get('type')
-    image_url = media.get('media_url_https')
-    original = media.get('original_info') or {}
-
-    if kind == 'photo' and image_url:
-        large = (media.get('sizes') or {}).get('large') or {}
+def _parse_hashtag_media(media: Dict[str, Any]) -> Optional[MediaItem]:
+    image_url, video_url = media.get('url'), media.get('videoUrl')
+    size = {'width': media.get('width'), 'height': media.get('height')}
+    if video_url:
         return MediaItem(
-            media_type=MediaType.IMAGE,
-            url=image_url,
-            width=original.get('width') or large.get('w'),
-            height=original.get('height') or large.get('h'),
+            MediaType.VIDEO, video_url, thumbnail_url=image_url,
+            duration=_to_seconds(media.get('durationMs')), **size,
         )
-
-    if kind in ('video', 'animated_gif'):
-        video = media.get('video_info') or {}
-        variants = video.get('variants') or []
-        # 取位元率最高的 mp4；沒有 mp4 時退回第一個可用格式
-        mp4 = [item for item in variants if item.get('content_type') == 'video/mp4']
-        best = max(mp4, key=lambda item: item.get('bitrate', 0)) if mp4 else next(iter(variants), {})
-        if best.get('url'):
-            millis = video.get('duration_millis')
-            return MediaItem(
-                media_type=MediaType.VIDEO,
-                url=best['url'],
-                thumbnail_url=image_url,
-                duration=millis / 1000 if millis else None,
-                width=original.get('width'),
-                height=original.get('height'),
-            )
-    return None
+    return MediaItem(MediaType.IMAGE, f'{image_url}{ORIGINAL_SIZE}', **size) if image_url else None
