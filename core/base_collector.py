@@ -4,6 +4,7 @@
 BaseCollector      取資料、解析、下載媒體的共用功能
 UserCollector      使用者收集流程；平台只需實作 fetch_profile() 與 steps()
 HashtagCollector   Hashtag 收集流程；平台只需實作 fetch_hashtag_posts()
+ExtraCollector     使用者補充內容（例如精選）；平台只需實作 fetch()
 
 平台程式只描述「呼叫哪個 Actor、如何解析」，錯誤處理、部分失敗判定與下載都在此處理。
 """
@@ -11,11 +12,11 @@ import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, TypeVar, Union
+from typing import AbstractSet, Any, Callable, ClassVar, Dict, Iterable, List, Optional, TypeVar, Union
 
 from core.apify_runner import ActorResult, ApifyRunner, get_default_runner
 from core.data_models import (
-    CollectionResult, HashtagCollectionResult, HashtagPost, MediaItem, MediaType,
+    CollectionResult, ExtraResult, HashtagCollectionResult, HashtagPost, MediaItem, MediaType,
     PlatformType, PlatformUser, SocialPost,
 )
 from core.errors import CollectError, FetchError
@@ -138,10 +139,14 @@ class UserCollector(BaseCollector):
 
     supports_time_range: ClassVar[bool] = True
 
-    def __init__(self, username: str, prefetched: Optional[Prefetched] = None, **kwargs: Any):
+    def __init__(
+        self, username: str, prefetched: Optional[Prefetched] = None, skip_profile: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(**kwargs)
         self.username = username
         self.prefetched = prefetched or {}
+        self.skip_profile = skip_profile  # 近期已抓過使用者資料，本次只抓內容
 
     @classmethod
     def prefetch(
@@ -181,6 +186,7 @@ class UserCollector(BaseCollector):
         執行完整收集流程
 
         使用者資料抓取失敗即視為整體失敗；個別步驟失敗只記入 errors，其餘步驟照常執行。
+        略過使用者資料時，所有步驟都失敗才視為整體失敗。
         """
         options = options or CollectOptions.for_platform(self.platform.value)
         self._errors = []
@@ -192,23 +198,27 @@ class UserCollector(BaseCollector):
         if not self.supports_time_range and (options.posts_newer_than or options.posts_older_than):
             logger.warning(f"{tag} 平台不支援時間篩選，將忽略時間條件")
 
-        try:
-            result.user = self.fetch_profile()
-            if result.user is None and not self._errors:
-                self._errors.append("查無使用者資料")
-        except Exception as error:
-            self._record('使用者資料', error)
+        if not self.skip_profile:
+            try:
+                result.user = self.fetch_profile()
+                if result.user is None and not self._errors:
+                    self._errors.append("查無使用者資料")
+            except Exception as error:
+                self._record('使用者資料', error)
 
-        if result.user is not None:
-            result.success = True
-            for step in self.steps(options):
+        if self.skip_profile or result.user is not None:
+            steps = self.steps(options)
+            failed = 0
+            for step in steps:
                 try:
                     items = step.fetch()
                 except Exception as error:
                     self._record(step.label, error)
+                    failed += 1
                     continue
                 (result.stories if step.is_story else result.posts).extend(items)
                 logger.info(f"{tag} {step.label}: {len(items)} 筆")
+            result.success = result.user is not None or not steps or failed < len(steps)
 
         result.finished_at = datetime.now()
         return result
@@ -236,6 +246,8 @@ class HashtagCollector(BaseCollector):
         self.hashtags = normalize_hashtags(hashtag)
         if not self.hashtags:
             raise CollectError("Hashtag 不能為空")
+        if results_limit < 1:  # 部分 Actor 將 0 視為沒有上限，會產生大量費用
+            raise CollectError("結果數量必須大於 0")
         self.results_type = results_type
         self.results_limit = results_limit
 
@@ -260,9 +272,51 @@ class HashtagCollector(BaseCollector):
         try:
             result.posts = self.fetch_hashtag_posts(start_date, end_date)
             result.success = True
+            if not result.posts:
+                logger.warning(f"沒有找到 hashtag 貼文: {result.hashtag}")
         except Exception as error:
             if not isinstance(error, FetchError):
                 logger.exception("Hashtag 抓取時發生未預期的錯誤")
+            self._errors.append(str(error))
+        result.finished_at = datetime.now()
+        return result
+
+
+class ExtraCollector(BaseCollector):
+    """不必每天抓取的使用者補充內容"""
+
+    kind: ClassVar[str]
+    is_story: ClassVar[bool] = False
+
+    def __init__(
+        self, username: str, known_ids: AbstractSet[str] = frozenset(), full: bool = False, **kwargs: Any
+    ):
+        super().__init__(**kwargs)
+        self.username = username
+        self.known_ids = known_ids  # 資料庫已有的項目，用來避免重複付費
+        self.full = full            # 不受數量上限限制，補抓全部舊內容
+
+    @property
+    def media_folder(self) -> str:
+        return self.username
+
+    @abstractmethod
+    def fetch(self) -> List[SocialPost]:
+        """抓取尚未收集的內容"""
+
+    def collect(self) -> ExtraResult:
+        self._errors = []
+        result = ExtraResult(
+            platform=self.platform, success=False, kind=self.kind, username=self.username,
+            errors=self._errors, started_at=datetime.now(),
+        )
+        try:
+            items = self.fetch()
+            (result.stories if self.is_story else result.posts).extend(items)
+            result.success = True
+        except Exception as error:
+            if not isinstance(error, FetchError):
+                logger.exception(f"{self.kind} 抓取時發生未預期的錯誤")
             self._errors.append(str(error))
         result.finished_at = datetime.now()
         return result

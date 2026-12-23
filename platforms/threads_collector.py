@@ -6,20 +6,23 @@ from core.base_collector import CollectStep, HashtagCollector, UserCollector
 from core.data_models import (
     ContentType, HashtagPost, MediaItem, MediaType, PlatformType, PlatformUser, SocialPost,
 )
+from core.errors import FetchError
 from core.options import CollectOptions
-from core.parsing import dump_raw, first, parse_datetime
+from core.parsing import dump_raw, first, parse_date, parse_datetime
+from lib.logger import get_logger
+
+logger = get_logger('Threads')
 
 ACTORS = APIFY_ACTORS['threads']
 
-# 貼文 Actor 接受的筆數範圍
-MIN_POSTS, MAX_POSTS = 20, 100
+# 帳號有貼文，但都不在時間範圍內時的說明；其他「沒有貼文」的說明可能是帳號不公開或被阻擋
+_OUT_OF_RANGE = 'your filters removed all'
 
 
 class ThreadsCollector(UserCollector):
     """收集使用者資料與串文"""
 
     platform = PlatformType.THREADS
-    supports_time_range = False
 
     def fetch_profile(self) -> Optional[PlatformUser]:
         return self.fetch_one(ACTORS['profile'], {'usernames': [self.username]}, parse_user)
@@ -27,14 +30,28 @@ class ThreadsCollector(UserCollector):
     def steps(self, options: CollectOptions) -> List[CollectStep]:
         if not options.post_limit:
             return []
-        return [CollectStep('串文', lambda: self.fetch_posts(options.post_limit))]
+        return [CollectStep('串文', lambda: self.fetch_posts(options))]
 
-    def fetch_posts(self, limit: int) -> List[SocialPost]:
-        return self.fetch_items(ACTORS['post'], {
-            'mode': 'user',
-            'username': self.username,
-            'max_posts': min(max(limit, MIN_POSTS), MAX_POSTS),
-        }, parse_post)
+    def fetch_posts(self, options: CollectOptions) -> List[SocialPost]:
+        run_input = {
+            'mode': 'posts',
+            'usernames': [self.username],
+            'maxPosts': options.post_limit,
+            'includeRunSummary': False,
+        }
+        if options.posts_newer_than:
+            run_input['postedAfter'] = f'{parse_date(options.posts_newer_than):%Y-%m-%d}'
+        if options.posts_older_than:
+            run_input['postedBefore'] = f'{parse_date(options.posts_older_than):%Y-%m-%d}'
+        try:
+            posts = self.fetch_items(ACTORS['post'], run_input, parse_post)
+        except FetchError as error:
+            if _OUT_OF_RANGE in str(error) and '執行狀態' not in str(error):
+                return []
+            raise
+        if len(posts) >= options.post_limit:
+            logger.warning(f"{self.username} 的串文達到上限 {options.post_limit} 篇，範圍內可能還有未收集的內容")
+        return posts
 
 
 class ThreadsHashtagCollector(HashtagCollector):
@@ -85,36 +102,46 @@ def parse_user(raw: Dict[str, Any]) -> Optional[PlatformUser]:
 
 
 def parse_post(raw: Dict[str, Any]) -> Optional[SocialPost]:
-    if not raw.get('post_code'):
+    if not raw.get('code'):
         return None
     return SocialPost(
         platform=PlatformType.THREADS,
-        post_id=raw['post_code'],
+        post_id=raw['code'],
         content_type=ContentType.THREAD,
-        author_id=raw.get('username', ''),  # Actor 不提供數字 ID
+        author_id=first(raw, 'userId', 'username', default=''),
         author_username=raw.get('username', ''),
-        author_display_name=raw.get('display_name'),
-        text=raw.get('text_content', ''),
-        media_items=[item for item in map(_parse_media_item, raw.get('media_items') or []) if item],
-        like_count=raw.get('like_count', 0),
-        comment_count=raw.get('comment_count', 0),
-        share_count=raw.get('share_count', 0),
-        view_count=raw.get('repost_count', 0),  # Actor 不提供觀看數，此欄存放轉發數
+        author_display_name=raw.get('fullName'),
+        text=raw.get('text') or '',
+        language=raw.get('language'),
+        media_items=_parse_media(raw),
+        like_count=raw.get('likeCount'),
+        comment_count=raw.get('replyCount'),
+        share_count=raw.get('shareCount'),  # 轉發數（repostCount）只保存在 raw_data
+        view_count=raw.get('viewCount'),
+        is_pinned=bool(raw.get('isPinned')),
         hashtags=raw.get('hashtags') or [],
         mentions=raw.get('mentions') or [],
-        created_at=(
-            parse_datetime(raw.get('created_at')) or parse_datetime(raw.get('created_at_timestamp'))
-        ),
-        post_url=raw.get('post_url'),
+        created_at=parse_datetime(first(raw, 'createdAt', 'timestamp')),
+        post_url=raw.get('url'),
         raw_data=dump_raw(raw),
     )
 
 
-def _parse_media_item(media: Dict[str, Any]) -> Optional[MediaItem]:
-    media_type = {'image': MediaType.IMAGE, 'video': MediaType.VIDEO}.get(media.get('media_type'))
-    if not media_type or not media.get('media_url'):
-        return None
-    return MediaItem(media_type, media['media_url'], thumbnail_url=media.get('thumbnail_url'))
+def _parse_media(raw: Dict[str, Any]) -> List[MediaItem]:
+    """Actor 將圖片與影片分開列出，因此輪播中圖片一律排在影片之前"""
+    def size(item: Dict[str, Any]) -> Dict[str, Any]:
+        return {'width': item.get('width'), 'height': item.get('height')}
+
+    images = [
+        MediaItem(MediaType.IMAGE, item['url'], **size(item))
+        for item in raw.get('images') or [] if item.get('url')
+    ]
+    videos = [
+        MediaItem(MediaType.VIDEO, item['url'], thumbnail_url=item.get('thumbnail'),
+                  has_audio=item.get('hasAudio'), **size(item))
+        for item in raw.get('videos') or [] if item.get('url')
+    ]
+    return images + videos
 
 
 def parse_hashtag_post(raw: Dict[str, Any]) -> Optional[HashtagPost]:

@@ -3,11 +3,11 @@
 
 新增平台時在 REGISTRY 加一筆即可；收集器類別在第一次使用時才載入。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Any, Dict, List, Optional, Type, Union
 
-from core.base_collector import HashtagCollector, UserCollector
+from core.base_collector import ExtraCollector, HashtagCollector, UserCollector
 from core.data_models import PlatformType
 from core.errors import UnsupportedPlatformError
 
@@ -17,11 +17,13 @@ class PlatformSpec:
     module: str
     user: str
     hashtag: Optional[str] = None
+    extras: Dict[str, str] = field(default_factory=dict)  # {種類: 類別名稱}
 
 
 REGISTRY: Dict[PlatformType, PlatformSpec] = {
     PlatformType.INSTAGRAM: PlatformSpec(
-        'platforms.instagram_collector', 'InstagramCollector', 'InstagramHashtagCollector'),
+        'platforms.instagram_collector', 'InstagramCollector', 'InstagramHashtagCollector',
+        extras={'highlights': 'InstagramHighlightCollector', 'tagged': 'InstagramTaggedCollector'}),
     PlatformType.FACEBOOK: PlatformSpec(
         'platforms.facebook_collector', 'FacebookCollector'),
     PlatformType.TWITTER: PlatformSpec(
@@ -72,3 +74,12 @@ def create_hashtag_collector(
 ) -> HashtagCollector:
     """建立 hashtag 收集器；hashtag 可為單一、逗號分隔字串或列表"""
     return get_hashtag_collector_class(platform)(hashtag, **kwargs)
+
+
+def create_extra_collector(platform: str, kind: str, username: str, **kwargs: Any) -> ExtraCollector:
+    """建立補充內容收集器"""
+    spec = _find(platform)
+    if kind not in spec.extras:
+        raise UnsupportedPlatformError(
+            f"{platform} 不支援補充內容 {kind}（支援: {', '.join(spec.extras) or '無'}）")
+    return getattr(import_module(spec.module), spec.extras[kind])(username, **kwargs)

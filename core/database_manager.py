@@ -1,16 +1,17 @@
 """MySQL 儲存層"""
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
-from sqlalchemy import column, create_engine, table, text
+from sqlalchemy import column, create_engine, func, table, text
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.platform_config import apply_field_transformers
 from core.data_models import (
-    BaseResult, CollectionResult, HashtagCollectionResult, PlatformUser, SocialPost,
+    BaseResult, CollectionResult, ExtraResult, HashtagCollectionResult, HighlightStory, PlatformUser,
+    SocialPost,
 )
 from core.errors import StorageError
 from lib.logger import get_logger
@@ -31,6 +32,22 @@ _STORY_COLUMNS = {
     'expires_at': 'expires_at',
     'raw_data': 'raw_data',
 }
+
+# 補充內容的資料表，以及判斷「是否已收集」的欄位
+_EXTRA_TABLES = {
+    'highlights': ('social_highlight_stories', 'highlight_id'),
+    'tagged': ('social_tagged_posts', 'post_id'),
+}
+
+_LAST_ATTEMPT_SQL = text("""
+    SELECT MAX(started_at) FROM collection_history
+    WHERE platform = :platform AND username = :target
+""")
+
+_LAST_PROFILE_SQL = text("""
+    SELECT MAX(create_time) FROM social_users
+    WHERE platform = :platform AND username = :username
+""")
 
 _ACTIVE_USERNAMES_SQL = text("""
     SELECT DISTINCT username
@@ -83,6 +100,8 @@ class DatabaseManager:
         """儲存收集結果；單一資料表失敗時仍會寫入其他資料表，最後丟出 StorageError"""
         if isinstance(result, HashtagCollectionResult):
             jobs = [('social_hashtag_posts', self._hashtag_rows(result), ('platform', 'hashtag', 'post_id'))]
+        elif isinstance(result, ExtraResult):
+            jobs = [self._extra_job(result)]
         elif isinstance(result, CollectionResult):
             jobs = [
                 ('social_users', [self._user_row(result.user)] if result.user else [], None),
@@ -123,7 +142,7 @@ class DatabaseManager:
             raise StorageError(f"寫入 collection_history 失敗: {getattr(error, 'orig', None)}") from error
 
     def _write(self, table_name: str, rows: List[Row], unique_key: Optional[Sequence[str]] = None) -> None:
-        """新增資料；指定 unique_key 時，已存在的資料會以新值覆寫"""
+        """新增資料；指定 unique_key 時，已存在的資料會以新值覆寫，但沒有提供的互動數據保留原值"""
         if not rows:
             return
         if unique_key:
@@ -134,7 +153,9 @@ class DatabaseManager:
         statement = insert(target)
         if unique_key:
             statement = statement.on_duplicate_key_update(
-                {name: statement.inserted[name] for name in rows[0] if name not in unique_key})
+                {name: func.coalesce(statement.inserted[name], target.c[name])
+                 if name.endswith('_count') else statement.inserted[name]
+                 for name in rows[0] if name not in unique_key})
         with self.engine.begin() as connection:
             # 逐筆執行：pymysql 的 executemany 以正則解析 SQL，遇到 ON DUPLICATE KEY 與
             # 三十多個欄位時會指數級回溯，看起來像是卡死
@@ -158,6 +179,22 @@ class DatabaseManager:
     def _hashtag_rows(self, result: HashtagCollectionResult) -> List[Row]:
         return [{**self._post_row(post), 'hashtag': result.hashtag} for post in result.posts]
 
+    def _extra_job(self, result: ExtraResult) -> tuple:
+        table_name = _EXTRA_TABLES[result.kind][0]
+        if result.kind == 'highlights':
+            rows = [self._highlight_row(story, result.username) for story in result.stories]
+            return table_name, rows, ('platform', 'highlight_id', 'post_id')
+        rows = [{**self._post_row(post), 'username': result.username} for post in result.posts]
+        return table_name, rows, ('platform', 'username', 'post_id')
+
+    def _highlight_row(self, story: HighlightStory, username: str) -> Row:
+        return {
+            **self._story_row(story),
+            'username': username,
+            'highlight_id': story.highlight_id,
+            'highlight_title': story.highlight_title,
+        }
+
     def _story_row(self, story: SocialPost) -> Row:
         data = self._post_row(story)
         videos, images = story.get_videos(), story.get_images()
@@ -179,3 +216,33 @@ class DatabaseManager:
         """取得曾收集過且啟用中的使用者名稱"""
         with self.engine.connect() as connection:
             return list(connection.execute(_ACTIVE_USERNAMES_SQL, {'platform': platform}).scalars())
+
+    def get_known_extra_ids(self, platform: str, kind: str, username: str) -> Set[str]:
+        """
+        已收集的精選 ID 或被標記貼文 ID
+
+        在呼叫 Actor 之前執行：資料表不存在時丟出 StorageError，避免付費後卻無法儲存。
+        """
+        table_name, id_column = _EXTRA_TABLES[kind]
+        query = text(
+            f"SELECT DISTINCT {id_column} FROM {table_name} "
+            "WHERE platform = :platform AND username = :username")
+        try:
+            with self.engine.connect() as connection:
+                return set(connection.execute(query, {'platform': platform, 'username': username}).scalars())
+        except SQLAlchemyError as error:
+            raise StorageError(
+                f"無法讀取 {table_name}（是否已執行 init_instagram_extras.sql？）: "
+                f"{getattr(error, 'orig', None)}") from error
+
+    def get_last_attempt(self, platform: str, target: str) -> Optional[datetime]:
+        """最近一次收集的時間，不論成功與否"""
+        with self.engine.connect() as connection:
+            return connection.execute(
+                _LAST_ATTEMPT_SQL, {'platform': platform, 'target': target}).scalar()
+
+    def get_last_profile_time(self, platform: str, username: str) -> Optional[datetime]:
+        """最近一次儲存使用者資料的時間"""
+        with self.engine.connect() as connection:
+            return connection.execute(
+                _LAST_PROFILE_SQL, {'platform': platform, 'username': username}).scalar()

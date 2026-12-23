@@ -15,6 +15,7 @@ cp .env.example .env                    # fill in the Apify token and database l
 cp accounts.example.txt accounts.txt    # list the accounts to collect
 mysql -u your_user -p -e "CREATE DATABASE IF NOT EXISTS crawler CHARACTER SET utf8mb4"
 mysql -u your_user -p < init_unified_database.sql
+mysql -u your_user -p < init_instagram_extras.sql # highlights, tagged posts and views
 mysql -u your_user -p < init_logs_database.sql    # run log, in a separate `logs` database
 
 python main.py --mode single --platform instagram --username nasa
@@ -31,11 +32,12 @@ python main.py --mode single --platform instagram --username nasa
 | `python main.py --mode daily` | Every account in `accounts.txt` on an enabled platform |
 | `python main.py --mode batch --platform twitter` | Every user already in the database for one platform |
 | `python main.py --mode all` | The same, for every enabled platform |
+| `python main.py --mode extras` | Instagram highlights and tagged posts, now; every account in `accounts.txt`, or one with `--username` |
 | `python main.py --mode hashtag --platform instagram --hashtag "travel,food"` | Hashtag results |
 
 `python main.py --help` lists every option.
 
-`daily`, `batch` and `all` take a lock file, so a second run started by mistake stops immediately.
+`daily`, `batch`, `all` and `extras` take a lock file, so a second run started by mistake stops immediately.
 
 ### Limits and time ranges (single user)
 
@@ -64,7 +66,7 @@ python batch_time_collector.py --platform twitter --hashtag AI \
   --start-time 2024-01 --end-time 2025-01 --split-strategy months --interval-size 1
 ```
 
-Only the Twitter actor can search by date, so only Twitter is split into intervals. Instagram and Threads are fetched once and then filtered to the range, which cannot reach older posts than the actor returns.
+For hashtags, only the Twitter actor can search by date, so only Twitter is split into intervals. Instagram and Threads are fetched once and then filtered to the range, which cannot reach older posts than the actor returns.
 
 ### Scheduled runs
 
@@ -74,14 +76,34 @@ Stories disappear after 24 hours, so run at least once a day.
 
 `daily`, `batch` and `all` fetch the Instagram stories of all accounts together, up to 50 per actor run, because that actor charges for each start. `single` starts it once per user, so prefer a batch mode for several accounts.
 
+### Highlights and tagged posts
+
+After the normal collection, `daily` also fetches content that does not need a daily check. The kinds and the days between two attempts are set by `extras` in `PLATFORM_SETTINGS`; remove a kind to turn it off. A failed attempt also counts, so a broken actor is not paid for every day. `--mode extras` ignores the interval.
+
+- **Highlights**: listed first, which costs next to nothing. Content costs about $0.0035 per story, so only the first `highlight_limit` highlights are checked, and only when one of them is not in the database yet. The list is roughly ordered by last update, so a new highlight can be missed if two older ones were updated after it. The log shows how many are not stored yet. Stories added later to a stored highlight are not looked for.
+  To fetch every old highlight of a user once:
+
+  ```bash
+  python main.py --mode extras --username nasa --full-highlights
+  ```
+
+  This can be expensive: an account with 22 highlights and 1,162 stories cost $4.
+- **Tagged posts**: the latest posts in which other accounts tagged the user, `tagged_limit` per attempt. The user's own posts are left out. The actor cannot filter by date, so posts that are already stored are paid for again.
+
 ## Supported platforms
 
 | Platform | Users | Hashtags | Time range | Enabled by default |
 |---|---|---|---|---|
-| Instagram | Profile, posts, reels, stories | Posts or reels | Users only; last 7 days unless specified | Yes |
+| Instagram | Profile, posts, reels, stories, highlights, tagged posts | Posts or reels | Users only; last 7 days unless specified | Yes |
 | Facebook | Page, posts, photos | – | Users | No |
 | Twitter (X) | Profile, tweets | Yes | Users and hashtags | Yes |
-| Threads | Profile, threads | Yes | – | Yes |
+| Threads | Profile, threads | Yes | Users only; last 3 days unless specified | Yes |
+
+Limits of the X and Threads actors:
+
+- **X**: each run returns at most the 20 latest tweets on the Apify free plan. The profile is read from the author of those tweets, so it has no bio or following count, and an account without tweets is reported as failed. A time range uses the actor's search instead, which returns no view counts and sometimes no like counts; counts that are already stored are kept.
+- **Threads**: `profile_interval_days` sets how often the profile is fetched, because it costs more than the posts of a normal day. Posts of the last 3 days are fetched again on every run, which updates their counts. Private accounts cannot be collected.
+- **X hashtags** use a different actor and are searched as keywords, so tweets that mention the word without `#` are included. `--results-limit` applies to each hashtag, but one search often stops after 20 to 90 tweets even when the limit is higher. To get more, split the period into short intervals with `batch_time_collector.py`, for example `--split-strategy days --interval-size 1`. Dates are in UTC. A search normally takes under a minute, but can take about three when the actor has to switch its connection.
 
 The actors in use are listed under `APIFY_ACTORS` in [config/platform_config.py](config/platform_config.py).
 
@@ -103,7 +125,7 @@ With several Apify tokens, the one with the most remaining quota is used first, 
 
 ### Media
 
-Files are saved as `<MEDIA_FOLDER_PATH>/<username>/<post_id>_<index>.<ext>`; hashtag results go to `hashtag_<first tag>/`. Files that already exist are skipped.
+Files are saved as `<MEDIA_FOLDER_PATH>/<username>/<post_id>_<index>.<ext>`; hashtag results go to `hashtag_<first tag>/` and tagged posts to `tagged_<username>/`. Highlights use the user's own folder. Files that already exist are skipped.
 
 ### Database
 
@@ -113,7 +135,18 @@ Files are saved as `<MEDIA_FOLDER_PATH>/<username>/<post_id>_<index>.<ext>`; has
 | `social_posts` | Posts, tweets, reels, threads | `platform, post_id` |
 | `social_stories` | Stories | `platform, post_id` |
 | `social_hashtag_posts` | Hashtag results | `platform, hashtag, post_id` |
-| `collection_history` | One row per collection attempt | – |
+| `social_highlight_stories` | Stories kept in highlights | `platform, highlight_id, post_id` |
+| `social_tagged_posts` | Posts by others that tag a collected user (`username`) | `platform, username, post_id` |
+| `collection_history` | One row per collection attempt; `highlights_<username>` and `tagged_<username>` for extras | – |
+
+These views read details out of `raw_data`, also for data collected earlier:
+
+| View | Content |
+|---|---|
+| `v_social_story_stickers` | Mentions, links and shared posts in stories |
+| `v_social_post_people` | Tagged people and coauthors of Instagram posts |
+| `v_social_post_music` | Artist and song of Instagram reels |
+| `v_social_post_metric_history` | Likes and comments of recent posts at each profile collection |
 
 Searching several hashtags at once stores them together, for example `travel,food`, in the `hashtag` column; run them separately to keep them apart. Collecting a post again updates its row. `created_at` on posts and stories is the publish time in UTC; `create_time` is the local time of collection. The full actor response is kept in `raw_data`.
 

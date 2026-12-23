@@ -19,7 +19,7 @@ from lib.logger import get_logger
 logger = get_logger()
 
 LOCK_FILE = PROJECT_ROOT / 'media_collect.lock'
-BATCH_MODES = ('daily', 'batch', 'all')
+BATCH_MODES = ('daily', 'batch', 'all', 'extras')
 
 EPILOG = """
 使用範例:
@@ -31,6 +31,7 @@ EPILOG = """
   python main.py --mode hashtag --platform instagram --hashtag "travel,food" --results-type reels
   python main.py --mode batch --platform twitter                # 收集資料庫中的既有使用者
   python main.py --mode all                                     # 同上，所有啟用的平台
+  python main.py --mode extras                                  # 立即補抓精選與被標記的貼文
   python main.py                                                # 互動式
 """
 
@@ -40,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
         description='通用社群媒體資料收集系統',
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EPILOG,
     )
-    parser.add_argument('--mode', choices=['daily', 'batch', 'single', 'hashtag', 'interactive', 'all'],
+    parser.add_argument('--mode', choices=['daily', 'batch', 'single', 'hashtag', 'interactive', 'all', 'extras'],
                         help='執行模式（省略時依其他參數判斷，預設為互動式）')
     parser.add_argument('--platform', type=str.lower, choices=supported_platforms(), help='平台名稱')
 
@@ -62,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     batch = parser.add_argument_group('批次')
     batch.add_argument('--accounts-file', default='accounts.txt', help='帳號清單（預設: accounts.txt）')
+    batch.add_argument('--full-highlights', action='store_true',
+                       help='搭配 extras：補抓全部舊精選，按則收費，一個帳號可能超過 $4')
     batch.add_argument('--async', dest='use_threads', action='store_true', help='以多執行緒並行')
     batch.add_argument('--concurrent-limit', type=int, default=3, help='執行緒數量（預設: 3）')
     batch.add_argument('--multiprocess', action='store_true', help='以多進程並行')
@@ -104,7 +107,17 @@ def batch_targets(args: argparse.Namespace, crawler: SocialMediaCrawler) -> Dict
 def run_batch(args: argparse.Namespace, crawler: SocialMediaCrawler) -> List[Outcome]:
     processes = (args.num_processes or os.cpu_count() or 1) if args.multiprocess else 0
     threads = args.concurrent_limit if args.use_threads else 0
-    return crawler.collect_batch(batch_targets(args, crawler), threads=threads, processes=processes)
+    targets = batch_targets(args, crawler)
+    outcomes = crawler.collect_batch(targets, threads=threads, processes=processes)
+    if args.mode == 'daily':
+        # 放在最後，額度不足或失敗時不影響每天必抓的內容
+        outcomes += crawler.collect_extras(targets)
+    return outcomes
+
+
+def run_extras(args: argparse.Namespace, crawler: SocialMediaCrawler) -> List[Outcome]:
+    targets = {args.platform or 'instagram': [args.username]} if args.username else batch_targets(args, crawler)
+    return crawler.collect_extras(targets, force=True, full=args.full_highlights)
 
 
 def run_single(args: argparse.Namespace, crawler: SocialMediaCrawler) -> List[Outcome]:
@@ -163,7 +176,7 @@ def prompt_for_args(args: argparse.Namespace) -> None:
 
 def collect(args: argparse.Namespace, run: Run) -> bool:
     """執行收集；沒有任何目標失敗時回傳 True"""
-    handler = {'single': run_single, 'hashtag': run_hashtag}.get(args.mode, run_batch)
+    handler = {'single': run_single, 'hashtag': run_hashtag, 'extras': run_extras}.get(args.mode, run_batch)
     with SocialMediaCrawler() as crawler:
         run.outcomes = handler(args, crawler)
         if not run.outcomes:

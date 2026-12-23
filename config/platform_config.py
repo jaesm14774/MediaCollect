@@ -47,6 +47,10 @@ PLATFORM_SETTINGS: Dict[str, Dict[str, Any]] = {
         'reel_limit': 5,
         'story_limit': None,        # None 表示全部
         'download_media': True,
+        # daily 完成後補抓的內容與間隔天數；移除項目即停用（core/crawler.py 的 collect_extras）
+        'extras': {'highlights': 7, 'tagged': 7},
+        'highlight_limit': 2,       # 只檢查最前面幾個精選；按則收費，每個精選最多 100 則（約 $0.35）
+        'tagged_limit': 5,          # 每次抓取的被標記貼文數；Actor 無法篩選日期，舊貼文會重複計費
     },
     'facebook': {
         'enabled': False,
@@ -60,13 +64,15 @@ PLATFORM_SETTINGS: Dict[str, Dict[str, Any]] = {
     },
     'twitter': {
         'enabled': True,
-        'post_limit': 20,
+        'post_limit': 20,           # 免費方案每次最多 20 篇
         'download_media': True,
-        'hashtag_sort': 'Top',      # Hashtag 搜尋排序: "Latest" 或 "Top"
+        'hashtag_sort': 'top',      # Hashtag 搜尋排序: "latest" 或 "top"
     },
     'threads': {
         'enabled': True,
-        'post_limit': 100,
+        'post_limit': 50,               # 只對實際取得的篇數收費
+        'posts_newer_than': '3 days',   # 按篇收費；重複抓最近幾天，可更新讚數與觀看數
+        'profile_interval_days': 7,     # 使用者資料的間隔天數；省略時每次都抓
         'download_media': True,
         'hashtag_sort_by_recent': True,
     },
@@ -94,6 +100,8 @@ APIFY_ACTORS: Dict[str, Dict[str, str]] = {
         'reel': 'apify/instagram-reel-scraper',
         'story': 'igview-owner/instagram-story-viewer',
         'hashtag': 'apify/instagram-hashtag-scraper',
+        'highlight': 'goat255/instagram-stories-highlights-scraper',
+        'tagged': 'apify/instagram-tagged-scraper',
     },
     'facebook': {
         'profile': 'apify/facebook-pages-scraper',
@@ -101,13 +109,12 @@ APIFY_ACTORS: Dict[str, Dict[str, str]] = {
         'photo': 'apify/facebook-photos-scraper',
     },
     'twitter': {
-        'profile': 'deepanshusharm/twitter-profile-scraper-no-cookies',
-        'post': 'xtdata/twitter-x-scraper',
-        'hashtag': 'xtdata/twitter-x-scraper',
+        'post': 'danek/twitter-scraper',
+        'hashtag': 'pro100chok/x-twitter-all-in-one-scraper',
     },
     'threads': {
         'profile': 'apify/threads-profile-api-scraper',
-        'post': 'futurizerush/meta-threads-scraper',
+        'post': 'lergassy/threads-scraper',
         'hashtag': 'watcher.data/search-threads-by-keywords',
     },
 }

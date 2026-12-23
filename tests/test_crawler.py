@@ -1,6 +1,6 @@
 import os
 import pickle
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -17,6 +17,7 @@ USER = {'id': '1', 'username': 'demo'}
 POST = {'shortCode': 'P1', 'displayUrl': 'https://x/1.jpg', 'timestamp': '2025-01-15T00:00:00Z'}
 STORY = {'storyId': 'S1', 'imageUrl': 'https://x/2.jpg', 'takenAt': 1760467224}
 HEALTHY = {IG['profile']: [USER], IG['post']: [POST], IG['story']: [STORY]}
+NO_EXTRAS = {IG['highlight']: [{'username': 'demo', 'highlights': []}]}
 
 
 def test_successful_collection(make_crawler):
@@ -53,6 +54,19 @@ def test_missing_profile_is_a_failure(make_crawler, profile):
     assert crawler.db.history[0][1] is False
     assert crawler.report([Outcome.from_result(result)]) is False
     assert len(crawler.messages) == 1
+
+
+@pytest.mark.parametrize('days_ago, fetched', [(None, True), (6, False), (7, True)])
+def test_profile_interval(make_crawler, days_ago, fetched):
+    actors = APIFY_ACTORS['threads']
+    crawler = make_crawler({
+        actors['profile']: [{'username': 'demo', 'pk': '5'}], actors['post']: [{'code': 'A'}]})
+    if days_ago is not None:
+        crawler.db.profiles['demo'] = datetime.now() - timedelta(days=days_ago)
+    result = crawler.collect_user('threads', 'demo')
+    assert result.success and not result.errors and len(result.posts) == 1
+    assert (result.user is not None) is fetched
+    assert (actors['profile'] in [actor for actor, _ in crawler.runner.calls]) is fetched
 
 
 def test_database_failure_is_reported_but_media_is_kept(make_crawler):
@@ -209,7 +223,7 @@ def test_mode_inference(argv, mode):
 def test_daily_exit_code(make_crawler, monkeypatch, tmp_path, success, code):
     accounts = tmp_path / 'accounts.txt'
     accounts.write_text('[instagram]\n@demo\ndemo\n# note\n[unknown]\nx\n', encoding='utf-8-sig')
-    responses = HEALTHY if success else {IG['profile']: FetchError('boom')}
+    responses = {**HEALTHY, **NO_EXTRAS} if success else {IG['profile']: FetchError('boom')}
     monkeypatch.setattr(main, 'SocialMediaCrawler', lambda: make_crawler(responses))
     monkeypatch.setattr(main, 'LOCK_FILE', tmp_path / 'test.lock')
     assert main.main(['--mode', 'daily', '--accounts-file', str(accounts)]) == code

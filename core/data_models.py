@@ -149,7 +149,7 @@ class SocialPost:
     # 媒體內容
     media_items: List[MediaItem] = field(default_factory=list)  # 媒體列表
     
-    # 互動數據
+    # 互動數據；None 表示來源沒有提供，更新既有資料時保留原值
     like_count: int = 0                       # 按讚數
     comment_count: int = 0                    # 留言數
     share_count: int = 0                      # 分享數
@@ -245,6 +245,13 @@ class HashtagPost(SocialPost):
 
 
 @dataclass
+class HighlightStory(SocialPost):
+    """精選中的一則限時動態"""
+    highlight_id: str = ""
+    highlight_title: Optional[str] = None
+
+
+@dataclass
 class BaseResult:
     """
     收集結果的共用欄位
@@ -319,3 +326,22 @@ class HashtagCollectionResult(BaseResult):
 
     def __str__(self) -> str:
         return self._format(f"Hashtag: {self.hashtag}", f"貼文數: {len(self.posts)}")
+
+
+@dataclass
+class ExtraResult(BaseResult):
+    """補充內容（精選、被標記的貼文）的收集結果"""
+    kind: str = ''
+    username: str = ''
+    stories: List[SocialPost] = field(default_factory=list)
+
+    @property
+    def target(self) -> str:
+        return f"{self.kind}_{self.username}"
+
+    def __str__(self) -> str:
+        return self._format(
+            f"{self.kind}: {self.username}",
+            f"貼文數: {len(self.posts)}",
+            f"限時動態數: {len(self.stories)}",
+        )
