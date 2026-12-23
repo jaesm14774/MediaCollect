@@ -53,6 +53,10 @@ The rule throughout is that a failure must never look like "there was nothing to
 
 A result is therefore successful, partial (`success` with a non-empty `errors`) or failed.
 
+### Prefetching in a batch
+
+Some actors charge for every start. A `UserCollector` can override `prefetch()` to fetch such content for all users in one run; `collect_batch()` calls it before the first user and passes each user's `ActorResult` along with the task, also to child processes. `run_actor()` then returns the prefetched result instead of calling the actor, so parsing and error handling stay the same. Instagram stories work this way. If the run fails, the story step is recorded as failed for every user, whose result is then partial, and is not retried one by one, which would cost far more.
+
 ### Apify tokens
 
 On first use, `TokenPool` asks Apify for the remaining quota of each token, drops the ones that are used up and sorts the rest from most to least remaining. If a call is refused because of quota, the token is removed and the same call is retried with the next one. `QuotaExhaustedError` is raised only when none are left. Threads share one pool; each process has its own.

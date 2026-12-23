@@ -1,10 +1,11 @@
 import os
+import pickle
 from datetime import datetime
 
 import pytest
 
 import main
-from config.platform_config import APIFY_ACTORS
+from config.platform_config import APIFY_ACTORS, PLATFORM_SETTINGS
 from core import batch
 from core.apify_runner import ActorResult
 from core.batch import Outcome
@@ -87,14 +88,106 @@ def test_batch_continues_after_a_crash(make_crawler, monkeypatch, threads):
     crawler = make_crawler(HEALTHY)
     collect_user = crawler.collect_user
 
-    def flaky(platform, username):
+    def flaky(platform, username, **kwargs):
         if username == 'bad':
             raise RuntimeError('crash')
-        return collect_user(platform, username)
+        return collect_user(platform, username, **kwargs)
 
     monkeypatch.setattr(crawler, 'collect_user', flaky)
     outcomes = crawler.collect_batch({'instagram': ['good', 'bad']}, threads=threads)
     assert sorted((item.target, item.success) for item in outcomes) == [('bad', False), ('good', True)]
+
+
+class PerUserRunner:
+    """依輸入的帳號回傳各自的資料，並記錄每次呼叫"""
+
+    def __init__(self, stories):
+        self.stories = stories
+        self.calls = []
+
+    def run(self, actor_id, run_input, timeout=300):
+        self.calls.append((actor_id, run_input))
+        if actor_id == IG['profile']:
+            name = run_input['usernames'][0].rstrip('/').split('/')[-1]
+            return ActorResult(items=[{'id': name, 'username': name}])
+        if actor_id == IG['story']:
+            if isinstance(self.stories, Exception):
+                raise self.stories
+            return self.stories
+        if actor_id == IG['post']:
+            return ActorResult(items=[{**POST, 'shortCode': f"P_{run_input['username'][0]}"}])
+        return ActorResult()
+
+    def inputs(self, actor_id):
+        return [run_input for actor, run_input in self.calls if actor == actor_id]
+
+
+def collect_instagram_batch(make_crawler, monkeypatch, stories, usernames, **kwargs):
+    monkeypatch.setattr(batch.time, 'sleep', lambda seconds: None)
+    crawler = make_crawler({})
+    crawler.runner = PerUserRunner(stories)
+    outcomes = crawler.collect_batch({'instagram': usernames}, **kwargs)
+    return crawler, {item.target: item for item in outcomes}
+
+
+def story(story_id, username):
+    return {**STORY, 'storyId': story_id, 'username': username}
+
+
+@pytest.mark.parametrize('threads', [0, 2])
+def test_batch_fetches_all_stories_in_one_run(make_crawler, monkeypatch, threads):
+    stories = ActorResult(items=[story('S1', 'Ann'), story('S2', 'bob'), story('S3', 'Ann')])
+    crawler, outcomes = collect_instagram_batch(
+        make_crawler, monkeypatch, stories, ['ann', 'bob', 'cat'], threads=threads)
+    assert crawler.runner.inputs(IG['story']) == [{'usernames': ['ann', 'bob', 'cat']}]
+    saved = {result.username: sorted(post.post_id for post in result.stories) for result in crawler.db.saved}
+    assert saved == {'ann': ['S1', 'S3'], 'bob': ['S2'], 'cat': []}
+    assert not any(item.errors for item in outcomes.values())
+
+
+@pytest.mark.parametrize('stories', [FetchError('boom'), RuntimeError('boom'), ActorResult(error='boom')])
+def test_failed_story_run_is_partial_for_everyone(make_crawler, monkeypatch, stories):
+    crawler, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann', 'bob'])
+    assert len(crawler.runner.inputs(IG['story'])) == 1
+    for item in outcomes.values():
+        assert item.is_partial and 'boom' in item.errors[0]
+        assert item.post_count == 1
+
+
+def test_partial_story_run_keeps_items_and_reports_the_error(make_crawler, monkeypatch):
+    stories = ActorResult(items=[story('S1', 'ann')], error='timed out')
+    _, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann', 'bob'])
+    assert outcomes['ann'].story_count == 1
+    assert all('timed out' in item.errors[0] for item in outcomes.values())
+
+
+def test_stories_of_unknown_accounts_are_reported(make_crawler, monkeypatch):
+    stories = ActorResult(items=[story('S1', 'ann'), story('S2', 'renamed'), {'storyId': 'S3'}])
+    _, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann'])
+    assert outcomes['ann'].story_count == 1
+    assert '2 筆無法對應到帳號' in outcomes['ann'].errors[0]
+
+
+def test_story_runs_are_split_by_the_actor_limit(make_crawler, monkeypatch):
+    names = [f'user{index}' for index in range(51)]
+    crawler, _ = collect_instagram_batch(make_crawler, monkeypatch, ActorResult(), names)
+    assert [len(item['usernames']) for item in crawler.runner.inputs(IG['story'])] == [50, 1]
+
+
+def test_disabled_stories_are_not_fetched(make_crawler, monkeypatch):
+    monkeypatch.setitem(PLATFORM_SETTINGS['instagram'], 'story_limit', 0)
+    crawler, _ = collect_instagram_batch(make_crawler, monkeypatch, ActorResult(), ['ann'])
+    assert crawler.runner.inputs(IG['story']) == []
+
+
+def test_child_processes_receive_the_fetched_stories(make_crawler, monkeypatch):
+    received = []
+    monkeypatch.setattr(
+        batch, 'run_processes',
+        lambda tasks, *args, **kwargs: received.extend(pickle.loads(pickle.dumps(tasks))) or [])
+    collect_instagram_batch(
+        make_crawler, monkeypatch, ActorResult(items=[story('S1', 'ann')]), ['ann'], processes=2)
+    assert received[0].prefetched[IG['story']].items[0]['storyId'] == 'S1'
 
 
 def test_unsupported_platform(make_crawler):

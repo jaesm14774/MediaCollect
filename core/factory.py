@@ -48,10 +48,14 @@ def _find(platform: str) -> PlatformSpec:
         ) from None
 
 
+def get_collector_class(platform: str) -> Type[UserCollector]:
+    spec = _find(platform)
+    return getattr(import_module(spec.module), spec.user)
+
+
 def create_collector(platform: str, username: str, **kwargs: Any) -> UserCollector:
     """建立使用者收集器"""
-    spec = _find(platform)
-    return getattr(import_module(spec.module), spec.user)(username, **kwargs)
+    return get_collector_class(platform)(username, **kwargs)
 
 
 def get_hashtag_collector_class(platform: str) -> Type[HashtagCollector]:

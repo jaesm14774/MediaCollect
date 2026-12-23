@@ -1,5 +1,7 @@
 from datetime import datetime
 
+import pytest
+
 from config.platform_config import APIFY_ACTORS
 from core.data_models import ContentType, MediaType
 from core.factory import create_collector, create_hashtag_collector
@@ -25,6 +27,21 @@ def test_instagram_story_expires_after_one_day():
     assert story.content_type is ContentType.STORY
     assert story.media_items[0].url == 'v'
     assert (story.expires_at - story.created_at).days == 1
+
+
+@pytest.mark.parametrize('newer, older, expected', [
+    (None, None, '7 day'),
+    ('2 months', None, '2 months'),
+    (None, '2024-01-01', None),
+])
+def test_instagram_posts_and_reels_share_the_time_range(newer, older, expected):
+    runner = FakeRunner({})
+    collector = create_collector('instagram', 'demo', runner=runner)
+    options = CollectOptions(post_limit=5, reel_limit=4, posts_newer_than=newer, posts_older_than=older)
+    collector.fetch_posts(options)
+    collector.fetch_reels(options)
+    assert [run_input.get('onlyPostsNewerThan') for _, run_input in runner.calls] == [expected, expected]
+    assert runner.calls[1][1]['resultsLimit'] == 4
 
 
 def test_facebook_timestamp_in_seconds():
