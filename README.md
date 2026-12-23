@@ -66,7 +66,7 @@ python batch_time_collector.py --platform twitter --hashtag AI \
   --start-time 2024-01 --end-time 2025-01 --split-strategy months --interval-size 1
 ```
 
-Only the Twitter actor can search by date, so only Twitter is split into intervals. Instagram and Threads are fetched once and then filtered to the range, which cannot reach older posts than the actor returns.
+For hashtags, only the Twitter actor can search by date, so only Twitter is split into intervals. Instagram and Threads are fetched once and then filtered to the range, which cannot reach older posts than the actor returns.
 
 ### Scheduled runs
 
@@ -97,7 +97,13 @@ After the normal collection, `daily` also fetches content that does not need a d
 | Instagram | Profile, posts, reels, stories, highlights, tagged posts | Posts or reels | Users only; last 7 days unless specified | Yes |
 | Facebook | Page, posts, photos | – | Users | No |
 | Twitter (X) | Profile, tweets | Yes | Users and hashtags | Yes |
-| Threads | Profile, threads | Yes | – | Yes |
+| Threads | Profile, threads | Yes | Users only; last 3 days unless specified | Yes |
+
+Limits of the X and Threads actors:
+
+- **X**: each run returns at most the 20 latest tweets on the Apify free plan. The profile is read from the author of those tweets, so it has no bio or following count, and an account without tweets is reported as failed. A time range uses the actor's search instead, which returns no view counts and sometimes no like counts; counts that are already stored are kept.
+- **Threads**: `profile_interval_days` sets how often the profile is fetched, because it costs more than the posts of a normal day. Posts of the last 3 days are fetched again on every run, which updates their counts. Private accounts cannot be collected.
+- **X hashtags** use a different actor, `xtdata/twitter-x-scraper`. It returned no data when last checked in December 2026.
 
 The actors in use are listed under `APIFY_ACTORS` in [config/platform_config.py](config/platform_config.py).
 

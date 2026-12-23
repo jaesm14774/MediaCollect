@@ -67,10 +67,19 @@ class SocialMediaCrawler:
         with run_log.log_target(platform, username):
             logger.info(f"[{platform}] 開始收集使用者: {username}")
             collector = create_collector(
-                platform, username, runner=self.runner, prefetched=prefetched)
+                platform, username, runner=self.runner, prefetched=prefetched,
+                skip_profile=self._has_recent_profile(platform, username))
             result = collector.collect_all(options or CollectOptions.for_platform(platform))
             self._persist(result, collector, get_platform_setting(platform, 'download_media', True))
             return result
+
+    def _has_recent_profile(self, platform: str, username: str) -> bool:
+        """平台設定 profile_interval_days 時，間隔天數內不重複抓取使用者資料"""
+        interval_days = get_platform_setting(platform, 'profile_interval_days')
+        if not interval_days:
+            return False
+        last = self.db.get_last_profile_time(platform, username)
+        return last is not None and (datetime.now().date() - last.date()).days < interval_days
 
     def collect_hashtag(
         self,

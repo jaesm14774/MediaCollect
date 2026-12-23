@@ -139,10 +139,14 @@ class UserCollector(BaseCollector):
 
     supports_time_range: ClassVar[bool] = True
 
-    def __init__(self, username: str, prefetched: Optional[Prefetched] = None, **kwargs: Any):
+    def __init__(
+        self, username: str, prefetched: Optional[Prefetched] = None, skip_profile: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(**kwargs)
         self.username = username
         self.prefetched = prefetched or {}
+        self.skip_profile = skip_profile  # 近期已抓過使用者資料，本次只抓內容
 
     @classmethod
     def prefetch(
@@ -182,6 +186,7 @@ class UserCollector(BaseCollector):
         執行完整收集流程
 
         使用者資料抓取失敗即視為整體失敗；個別步驟失敗只記入 errors，其餘步驟照常執行。
+        略過使用者資料時，所有步驟都失敗才視為整體失敗。
         """
         options = options or CollectOptions.for_platform(self.platform.value)
         self._errors = []
@@ -193,23 +198,27 @@ class UserCollector(BaseCollector):
         if not self.supports_time_range and (options.posts_newer_than or options.posts_older_than):
             logger.warning(f"{tag} 平台不支援時間篩選，將忽略時間條件")
 
-        try:
-            result.user = self.fetch_profile()
-            if result.user is None and not self._errors:
-                self._errors.append("查無使用者資料")
-        except Exception as error:
-            self._record('使用者資料', error)
+        if not self.skip_profile:
+            try:
+                result.user = self.fetch_profile()
+                if result.user is None and not self._errors:
+                    self._errors.append("查無使用者資料")
+            except Exception as error:
+                self._record('使用者資料', error)
 
-        if result.user is not None:
-            result.success = True
-            for step in self.steps(options):
+        if self.skip_profile or result.user is not None:
+            steps = self.steps(options)
+            failed = 0
+            for step in steps:
                 try:
                     items = step.fetch()
                 except Exception as error:
                     self._record(step.label, error)
+                    failed += 1
                     continue
                 (result.stories if step.is_story else result.posts).extend(items)
                 logger.info(f"{tag} {step.label}: {len(items)} 筆")
+            result.success = result.user is not None or not steps or failed < len(steps)
 
         result.finished_at = datetime.now()
         return result

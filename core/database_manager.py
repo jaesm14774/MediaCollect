@@ -3,7 +3,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Set
 
-from sqlalchemy import column, create_engine, table, text
+from sqlalchemy import column, create_engine, func, table, text
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -42,6 +42,11 @@ _EXTRA_TABLES = {
 _LAST_ATTEMPT_SQL = text("""
     SELECT MAX(started_at) FROM collection_history
     WHERE platform = :platform AND username = :target
+""")
+
+_LAST_PROFILE_SQL = text("""
+    SELECT MAX(create_time) FROM social_users
+    WHERE platform = :platform AND username = :username
 """)
 
 _ACTIVE_USERNAMES_SQL = text("""
@@ -137,7 +142,7 @@ class DatabaseManager:
             raise StorageError(f"寫入 collection_history 失敗: {getattr(error, 'orig', None)}") from error
 
     def _write(self, table_name: str, rows: List[Row], unique_key: Optional[Sequence[str]] = None) -> None:
-        """新增資料；指定 unique_key 時，已存在的資料會以新值覆寫"""
+        """新增資料；指定 unique_key 時，已存在的資料會以新值覆寫，但沒有提供的互動數據保留原值"""
         if not rows:
             return
         if unique_key:
@@ -148,7 +153,9 @@ class DatabaseManager:
         statement = insert(target)
         if unique_key:
             statement = statement.on_duplicate_key_update(
-                {name: statement.inserted[name] for name in rows[0] if name not in unique_key})
+                {name: func.coalesce(statement.inserted[name], target.c[name])
+                 if name.endswith('_count') else statement.inserted[name]
+                 for name in rows[0] if name not in unique_key})
         with self.engine.begin() as connection:
             # 逐筆執行：pymysql 的 executemany 以正則解析 SQL，遇到 ON DUPLICATE KEY 與
             # 三十多個欄位時會指數級回溯，看起來像是卡死
@@ -233,3 +240,9 @@ class DatabaseManager:
         with self.engine.connect() as connection:
             return connection.execute(
                 _LAST_ATTEMPT_SQL, {'platform': platform, 'target': target}).scalar()
+
+    def get_last_profile_time(self, platform: str, username: str) -> Optional[datetime]:
+        """最近一次儲存使用者資料的時間"""
+        with self.engine.connect() as connection:
+            return connection.execute(
+                _LAST_PROFILE_SQL, {'platform': platform, 'username': username}).scalar()

@@ -149,7 +149,7 @@ class SocialPost:
     # 媒體內容
     media_items: List[MediaItem] = field(default_factory=list)  # 媒體列表
     
-    # 互動數據
+    # 互動數據；None 表示來源沒有提供，更新既有資料時保留原值
     like_count: int = 0                       # 按讚數
     comment_count: int = 0                    # 留言數
     share_count: int = 0                      # 分享數

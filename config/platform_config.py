@@ -64,13 +64,15 @@ PLATFORM_SETTINGS: Dict[str, Dict[str, Any]] = {
     },
     'twitter': {
         'enabled': True,
-        'post_limit': 20,
+        'post_limit': 20,           # 免費方案每次最多 20 篇
         'download_media': True,
         'hashtag_sort': 'Top',      # Hashtag 搜尋排序: "Latest" 或 "Top"
     },
     'threads': {
         'enabled': True,
-        'post_limit': 100,
+        'post_limit': 50,               # 只對實際取得的篇數收費
+        'posts_newer_than': '3 days',   # 按篇收費；重複抓最近幾天，可更新讚數與觀看數
+        'profile_interval_days': 7,     # 使用者資料的間隔天數；省略時每次都抓
         'download_media': True,
         'hashtag_sort_by_recent': True,
     },
@@ -107,13 +109,12 @@ APIFY_ACTORS: Dict[str, Dict[str, str]] = {
         'photo': 'apify/facebook-photos-scraper',
     },
     'twitter': {
-        'profile': 'deepanshusharm/twitter-profile-scraper-no-cookies',
-        'post': 'xtdata/twitter-x-scraper',
+        'post': 'danek/twitter-scraper',
         'hashtag': 'xtdata/twitter-x-scraper',
     },
     'threads': {
         'profile': 'apify/threads-profile-api-scraper',
-        'post': 'futurizerush/meta-threads-scraper',
+        'post': 'lergassy/threads-scraper',
         'hashtag': 'watcher.data/search-threads-by-keywords',
     },
 }

@@ -50,6 +50,9 @@ def test_posts_are_upserted_without_deleting():
     assert not any('DELETE' in item[0] for item in engine.executed)
     assert len([item for item, _ in engine.executed if 'INTO social_posts ' in item]) == 1
     assert row['text'] == 'new'
+    # 來源沒有提供的互動數據不可清掉既有的值
+    assert 'view_count = coalesce(VALUES(view_count), social_posts.view_count)' in sql
+    assert 'text = VALUES(text)' in sql
 
 
 def test_one_broken_table_does_not_block_the_others():

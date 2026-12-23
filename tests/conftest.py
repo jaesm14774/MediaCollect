@@ -49,6 +49,7 @@ class FakeDatabase:
         self.history = []
         self.known = {}      # {(種類, 帳號): 已收集的 ID}
         self.attempts = {}   # {目標: 上次嘗試的時間}
+        self.profiles = {}   # {帳號: 上次儲存使用者資料的時間}
 
     def save_result(self, result):
         if self.fail:
@@ -63,6 +64,9 @@ class FakeDatabase:
 
     def get_last_attempt(self, platform, target):
         return self.attempts.get(target)
+
+    def get_last_profile_time(self, platform, username):
+        return self.profiles.get(username)
 
     def close(self):
         pass

@@ -1,6 +1,6 @@
 import os
 import pickle
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -54,6 +54,19 @@ def test_missing_profile_is_a_failure(make_crawler, profile):
     assert crawler.db.history[0][1] is False
     assert crawler.report([Outcome.from_result(result)]) is False
     assert len(crawler.messages) == 1
+
+
+@pytest.mark.parametrize('days_ago, fetched', [(None, True), (6, False), (7, True)])
+def test_profile_interval(make_crawler, days_ago, fetched):
+    actors = APIFY_ACTORS['threads']
+    crawler = make_crawler({
+        actors['profile']: [{'username': 'demo', 'pk': '5'}], actors['post']: [{'code': 'A'}]})
+    if days_ago is not None:
+        crawler.db.profiles['demo'] = datetime.now() - timedelta(days=days_ago)
+    result = crawler.collect_user('threads', 'demo')
+    assert result.success and not result.errors and len(result.posts) == 1
+    assert (result.user is not None) is fetched
+    assert (actors['profile'] in [actor for actor, _ in crawler.runner.calls]) is fetched
 
 
 def test_database_failure_is_reported_but_media_is_kept(make_crawler):

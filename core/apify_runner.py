@@ -141,7 +141,7 @@ def classify(actor_id: str, status: Optional[str], raw_items: List[Any]) -> Acto
             if code not in _EMPTY_CODES:
                 detail = item.get('errorDescription') or item.get('errorMessage') or item.get('message')
                 errors.append(': '.join(str(part) for part in (code or 'error', detail) if part))
-        elif item.get('type') != 'status':
+        elif item.get('type') not in ('status', 'notice'):
             items.append(item)
 
     if status != 'SUCCEEDED':

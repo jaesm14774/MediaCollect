@@ -48,7 +48,7 @@ The rule throughout is that a failure must never look like "there was nothing to
 
 1. `ApifyRunner.run()` raises `FetchError` when an actor cannot be called. Items that report an error, and runs that did not end as `SUCCEEDED`, become `ActorResult.error`. The actors' `no_items` and `status` messages are normal and mean there is no data.
 2. `fetch_items()` raises if there is an error and no data. If some data arrived, it keeps the data and records the error. It also records an error when an actor returned items but none could be parsed, which is what a renamed field looks like.
-3. `collect_all()` fails the target if the profile cannot be fetched. An error in a later step is recorded and the remaining steps still run.
+3. `collect_all()` fails the target if the profile cannot be fetched. An error in a later step is recorded and the remaining steps still run. When the profile is skipped because of `profile_interval_days`, the target fails only if every step fails.
 4. `SocialMediaCrawler` adds database and download errors to the same `errors` list, writes `collection_history`, and reports once at the end of the run.
 
 A result is therefore successful, partial (`success` with a non-empty `errors`) or failed.
