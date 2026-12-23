@@ -31,6 +31,7 @@ cp .env.example .env
 ```bash
 mysql -u your_user -p -e "CREATE DATABASE IF NOT EXISTS crawler CHARACTER SET utf8mb4"
 mysql -u your_user -p < init_unified_database.sql
+mysql -u your_user -p < init_instagram_extras.sql
 mysql -u your_user -p < init_logs_database.sql
 ```
 

@@ -14,10 +14,14 @@ from core import batch, run_log
 from core.apify_runner import ApifyRunner, get_default_runner
 from core.base_collector import BaseCollector, Prefetched
 from core.batch import Outcome, Task
-from core.data_models import BaseResult, CollectionResult, HashtagCollectionResult, PlatformType
+from core.data_models import (
+    BaseResult, CollectionResult, ExtraResult, HashtagCollectionResult, PlatformType,
+)
 from core.database_manager import DatabaseManager
 from core.errors import StorageError
-from core.factory import create_collector, create_hashtag_collector, get_collector_class
+from core.factory import (
+    create_collector, create_extra_collector, create_hashtag_collector, get_collector_class,
+)
 from core.options import CollectOptions
 from lib.discord_notify import notify
 from lib.logger import get_logger
@@ -185,6 +189,59 @@ class SocialMediaCrawler:
                 errors=[f"{type(error).__name__}: {error}"],
             )
         return Outcome.from_result(result)
+
+    # ------------------------------------------------------------------
+    # 補充內容
+    # ------------------------------------------------------------------
+
+    def collect_extras(
+        self, targets: Dict[str, List[str]], force: bool = False, full: bool = False
+    ) -> List[Outcome]:
+        """
+        收集不必每天抓取的內容（例如精選），種類與間隔天數見 PLATFORM_SETTINGS 的 extras
+
+        距離上次嘗試未滿間隔天數時略過，失敗也算一次，避免每天重複付費；force 為 True 時一律執行。
+        full 為 True 時不限數量，補抓全部舊內容，費用可能很高。
+        """
+        outcomes = []
+        for platform, usernames in targets.items():
+            for kind, interval_days in get_platform_setting(platform, 'extras', {}).items():
+                for username in usernames:
+                    outcome = self._collect_extra_task(
+                        platform, kind, username, None if force else interval_days, full)
+                    if outcome:
+                        outcomes.append(outcome)
+        return outcomes
+
+    def _collect_extra_task(
+        self, platform: str, kind: str, username: str, interval_days: Optional[int], full: bool
+    ) -> Optional[Outcome]:
+        failed = ExtraResult(
+            platform=PlatformType(platform), success=False, kind=kind, username=username)
+        with run_log.log_target(platform, failed.target):
+            try:
+                if interval_days is not None and not self._is_due(platform, failed.target, interval_days):
+                    return None
+                return Outcome.from_result(self.collect_extra(platform, kind, username, full))
+            except Exception as error:
+                logger.exception(f"[{platform}] 收集 {failed.target} 時發生未預期的錯誤")
+                failed.errors.append(f"{type(error).__name__}: {error}")
+                return Outcome.from_result(failed)
+
+    def _is_due(self, platform: str, target: str, interval_days: int) -> bool:
+        last = self.db.get_last_attempt(platform, target)
+        return last is None or (datetime.now().date() - last.date()).days >= interval_days
+
+    def collect_extra(
+        self, platform: str, kind: str, username: str, full: bool = False
+    ) -> ExtraResult:
+        logger.info(f"[{platform}] 開始收集 {kind}: {username}")
+        known_ids = self.db.get_known_extra_ids(platform, kind, username)
+        collector = create_extra_collector(
+            platform, kind, username, runner=self.runner, known_ids=known_ids, full=full)
+        result = collector.collect()
+        self._persist(result, collector, get_platform_setting(platform, 'download_media', True))
+        return result
 
     # ------------------------------------------------------------------
     # 彙整

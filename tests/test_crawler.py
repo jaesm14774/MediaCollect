@@ -17,6 +17,7 @@ USER = {'id': '1', 'username': 'demo'}
 POST = {'shortCode': 'P1', 'displayUrl': 'https://x/1.jpg', 'timestamp': '2025-01-15T00:00:00Z'}
 STORY = {'storyId': 'S1', 'imageUrl': 'https://x/2.jpg', 'takenAt': 1760467224}
 HEALTHY = {IG['profile']: [USER], IG['post']: [POST], IG['story']: [STORY]}
+NO_EXTRAS = {IG['highlight']: [{'username': 'demo', 'highlights': []}]}
 
 
 def test_successful_collection(make_crawler):
@@ -209,7 +210,7 @@ def test_mode_inference(argv, mode):
 def test_daily_exit_code(make_crawler, monkeypatch, tmp_path, success, code):
     accounts = tmp_path / 'accounts.txt'
     accounts.write_text('[instagram]\n@demo\ndemo\n# note\n[unknown]\nx\n', encoding='utf-8-sig')
-    responses = HEALTHY if success else {IG['profile']: FetchError('boom')}
+    responses = {**HEALTHY, **NO_EXTRAS} if success else {IG['profile']: FetchError('boom')}
     monkeypatch.setattr(main, 'SocialMediaCrawler', lambda: make_crawler(responses))
     monkeypatch.setattr(main, 'LOCK_FILE', tmp_path / 'test.lock')
     assert main.main(['--mode', 'daily', '--accounts-file', str(accounts)]) == code

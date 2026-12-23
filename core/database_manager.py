@@ -1,7 +1,7 @@
 """MySQL 儲存層"""
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from sqlalchemy import column, create_engine, table, text
 from sqlalchemy.dialects.mysql import insert
@@ -10,7 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.platform_config import apply_field_transformers
 from core.data_models import (
-    BaseResult, CollectionResult, HashtagCollectionResult, PlatformUser, SocialPost,
+    BaseResult, CollectionResult, ExtraResult, HashtagCollectionResult, HighlightStory, PlatformUser,
+    SocialPost,
 )
 from core.errors import StorageError
 from lib.logger import get_logger
@@ -31,6 +32,17 @@ _STORY_COLUMNS = {
     'expires_at': 'expires_at',
     'raw_data': 'raw_data',
 }
+
+# 補充內容的資料表，以及判斷「是否已收集」的欄位
+_EXTRA_TABLES = {
+    'highlights': ('social_highlight_stories', 'highlight_id'),
+    'tagged': ('social_tagged_posts', 'post_id'),
+}
+
+_LAST_ATTEMPT_SQL = text("""
+    SELECT MAX(started_at) FROM collection_history
+    WHERE platform = :platform AND username = :target
+""")
 
 _ACTIVE_USERNAMES_SQL = text("""
     SELECT DISTINCT username
@@ -83,6 +95,8 @@ class DatabaseManager:
         """儲存收集結果；單一資料表失敗時仍會寫入其他資料表，最後丟出 StorageError"""
         if isinstance(result, HashtagCollectionResult):
             jobs = [('social_hashtag_posts', self._hashtag_rows(result), ('platform', 'hashtag', 'post_id'))]
+        elif isinstance(result, ExtraResult):
+            jobs = [self._extra_job(result)]
         elif isinstance(result, CollectionResult):
             jobs = [
                 ('social_users', [self._user_row(result.user)] if result.user else [], None),
@@ -158,6 +172,22 @@ class DatabaseManager:
     def _hashtag_rows(self, result: HashtagCollectionResult) -> List[Row]:
         return [{**self._post_row(post), 'hashtag': result.hashtag} for post in result.posts]
 
+    def _extra_job(self, result: ExtraResult) -> tuple:
+        table_name = _EXTRA_TABLES[result.kind][0]
+        if result.kind == 'highlights':
+            rows = [self._highlight_row(story, result.username) for story in result.stories]
+            return table_name, rows, ('platform', 'highlight_id', 'post_id')
+        rows = [{**self._post_row(post), 'username': result.username} for post in result.posts]
+        return table_name, rows, ('platform', 'username', 'post_id')
+
+    def _highlight_row(self, story: HighlightStory, username: str) -> Row:
+        return {
+            **self._story_row(story),
+            'username': username,
+            'highlight_id': story.highlight_id,
+            'highlight_title': story.highlight_title,
+        }
+
     def _story_row(self, story: SocialPost) -> Row:
         data = self._post_row(story)
         videos, images = story.get_videos(), story.get_images()
@@ -179,3 +209,27 @@ class DatabaseManager:
         """取得曾收集過且啟用中的使用者名稱"""
         with self.engine.connect() as connection:
             return list(connection.execute(_ACTIVE_USERNAMES_SQL, {'platform': platform}).scalars())
+
+    def get_known_extra_ids(self, platform: str, kind: str, username: str) -> Set[str]:
+        """
+        已收集的精選 ID 或被標記貼文 ID
+
+        在呼叫 Actor 之前執行：資料表不存在時丟出 StorageError，避免付費後卻無法儲存。
+        """
+        table_name, id_column = _EXTRA_TABLES[kind]
+        query = text(
+            f"SELECT DISTINCT {id_column} FROM {table_name} "
+            "WHERE platform = :platform AND username = :username")
+        try:
+            with self.engine.connect() as connection:
+                return set(connection.execute(query, {'platform': platform, 'username': username}).scalars())
+        except SQLAlchemyError as error:
+            raise StorageError(
+                f"無法讀取 {table_name}（是否已執行 init_instagram_extras.sql？）: "
+                f"{getattr(error, 'orig', None)}") from error
+
+    def get_last_attempt(self, platform: str, target: str) -> Optional[datetime]:
+        """最近一次收集的時間，不論成功與否"""
+        with self.engine.connect() as connection:
+            return connection.execute(
+                _LAST_ATTEMPT_SQL, {'platform': platform, 'target': target}).scalar()

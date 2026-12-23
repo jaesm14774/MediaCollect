@@ -27,7 +27,7 @@ Every way of running goes through `SocialMediaCrawler`, so saving, failure handl
 | Module | Responsibility |
 |---|---|
 | `core/crawler.py` | The full flow for one target, batches, and the final report |
-| `core/base_collector.py` | `UserCollector` and `HashtagCollector`: call actors, parse, record partial failures, download media |
+| `core/base_collector.py` | `UserCollector`, `HashtagCollector` and `ExtraCollector`: call actors, parse, record partial failures, download media |
 | `core/apify_runner.py` | `TokenPool` chooses tokens; `ApifyRunner` runs an actor and separates "no data" from "failed" |
 | `core/factory.py` | `REGISTRY` of platforms |
 | `core/options.py` | `CollectOptions`: limits and time range for one collection |
@@ -57,6 +57,10 @@ A result is therefore successful, partial (`success` with a non-empty `errors`) 
 
 Some actors charge for every start. A `UserCollector` can override `prefetch()` to fetch such content for all users in one run; `collect_batch()` calls it before the first user and passes each user's `ActorResult` along with the task, also to child processes. `run_actor()` then returns the prefetched result instead of calling the actor, so parsing and error handling stay the same. Instagram stories work this way. If the run fails, the story step is recorded as failed for every user, whose result is then partial, and is not retried one by one, which would cost far more.
 
+### Extras
+
+An `ExtraCollector` fetches user content that is not needed every day, such as highlights. `collect_extras()` runs after the daily batch, so an exhausted quota cannot affect the stories and posts of the same run. It reads the last attempt from `collection_history` and skips a target that is not due. The IDs already stored are read before the actor is called: highlights use them to skip what is stored, and a missing table stops the target before anything is spent. Extras have their own tables because their raw data comes from other actors and would overwrite the format in `social_posts` and `social_stories`.
+
 ### Apify tokens
 
 On first use, `TokenPool` asks Apify for the remaining quota of each token, drops the ones that are used up and sorts the rest from most to least remaining. If a call is refused because of quota, the token is removed and the same call is retried with the next one. `QuotaExhaustedError` is raised only when none are left. Threads share one pool; each process has its own.
@@ -73,9 +77,9 @@ On first use, `TokenPool` asks Apify for the remaining quota of each token, drop
 
 ## Storage
 
-All platforms share the same tables, told apart by the `platform` column. Table and column definitions are in [init_unified_database.sql](init_unified_database.sql).
+All platforms share the same tables, told apart by the `platform` column. Table and column definitions are in [init_unified_database.sql](init_unified_database.sql) and [init_instagram_extras.sql](init_instagram_extras.sql).
 
-- **Upsert**: posts, stories and hashtag posts use `INSERT ... ON DUPLICATE KEY UPDATE`. Each table is one transaction, so a failed write leaves the existing rows as they were.
+- **Upsert**: posts, stories, hashtag posts and extras use `INSERT ... ON DUPLICATE KEY UPDATE`. Each table is one transaction, so a failed write leaves the existing rows as they were.
 - **Row by row**: rows are executed one at a time on purpose. `pymysql`'s `executemany` parses the statement with a regular expression that backtracks exponentially on an upsert with this many columns, and the program appears to hang.
 - **`social_users`** has no unique key. Each collection adds a row, which keeps follower history.
 - **Times**: parsers return naive UTC, so publish times are UTC. `create_time`, `updated_at`, `started_at` and `finished_at` are local.
@@ -129,6 +133,7 @@ Guidelines for the module:
 - Use `parse_datetime()` for every time and `dump_raw()` for `raw_data`.
 - Mark story steps with `CollectStep(..., is_story=True)`; they are saved to `social_stories`.
 - For hashtags, subclass `HashtagCollector`, implement `fetch_hashtag_posts()` and give the class name as the third argument of `PlatformSpec`. Set `supports_time_range = True` only if the actor can search by date.
+- For content that does not need a daily check, subclass `ExtraCollector`, add its class to `extras` in `PlatformSpec`, its interval to `extras` in `PLATFORM_SETTINGS`, and its table to `_EXTRA_TABLES` in `core/database_manager.py`.
 - Set `supports_time_range = False` on a `UserCollector` whose actor cannot filter by date, so the user is told that the range is ignored.
 - Add parser tests to `tests/test_platforms.py` with a shortened, anonymised actor response.
 

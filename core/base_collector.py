@@ -4,6 +4,7 @@
 BaseCollector      取資料、解析、下載媒體的共用功能
 UserCollector      使用者收集流程；平台只需實作 fetch_profile() 與 steps()
 HashtagCollector   Hashtag 收集流程；平台只需實作 fetch_hashtag_posts()
+ExtraCollector     使用者補充內容（例如精選）；平台只需實作 fetch()
 
 平台程式只描述「呼叫哪個 Actor、如何解析」，錯誤處理、部分失敗判定與下載都在此處理。
 """
@@ -11,11 +12,11 @@ import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, TypeVar, Union
+from typing import AbstractSet, Any, Callable, ClassVar, Dict, Iterable, List, Optional, TypeVar, Union
 
 from core.apify_runner import ActorResult, ApifyRunner, get_default_runner
 from core.data_models import (
-    CollectionResult, HashtagCollectionResult, HashtagPost, MediaItem, MediaType,
+    CollectionResult, ExtraResult, HashtagCollectionResult, HashtagPost, MediaItem, MediaType,
     PlatformType, PlatformUser, SocialPost,
 )
 from core.errors import CollectError, FetchError
@@ -263,6 +264,46 @@ class HashtagCollector(BaseCollector):
         except Exception as error:
             if not isinstance(error, FetchError):
                 logger.exception("Hashtag 抓取時發生未預期的錯誤")
+            self._errors.append(str(error))
+        result.finished_at = datetime.now()
+        return result
+
+
+class ExtraCollector(BaseCollector):
+    """不必每天抓取的使用者補充內容"""
+
+    kind: ClassVar[str]
+    is_story: ClassVar[bool] = False
+
+    def __init__(
+        self, username: str, known_ids: AbstractSet[str] = frozenset(), full: bool = False, **kwargs: Any
+    ):
+        super().__init__(**kwargs)
+        self.username = username
+        self.known_ids = known_ids  # 資料庫已有的項目，用來避免重複付費
+        self.full = full            # 不受數量上限限制，補抓全部舊內容
+
+    @property
+    def media_folder(self) -> str:
+        return self.username
+
+    @abstractmethod
+    def fetch(self) -> List[SocialPost]:
+        """抓取尚未收集的內容"""
+
+    def collect(self) -> ExtraResult:
+        self._errors = []
+        result = ExtraResult(
+            platform=self.platform, success=False, kind=self.kind, username=self.username,
+            errors=self._errors, started_at=datetime.now(),
+        )
+        try:
+            items = self.fetch()
+            (result.stories if self.is_story else result.posts).extend(items)
+            result.success = True
+        except Exception as error:
+            if not isinstance(error, FetchError):
+                logger.exception(f"{self.kind} 抓取時發生未預期的錯誤")
             self._errors.append(str(error))
         result.finished_at = datetime.now()
         return result

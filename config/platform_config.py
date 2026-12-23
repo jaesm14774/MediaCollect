@@ -47,6 +47,10 @@ PLATFORM_SETTINGS: Dict[str, Dict[str, Any]] = {
         'reel_limit': 5,
         'story_limit': None,        # None 表示全部
         'download_media': True,
+        # daily 完成後補抓的內容與間隔天數；移除項目即停用（core/crawler.py 的 collect_extras）
+        'extras': {'highlights': 7, 'tagged': 7},
+        'highlight_limit': 2,       # 只檢查最前面幾個精選；按則收費，每個精選最多 100 則（約 $0.35）
+        'tagged_limit': 5,          # 每次抓取的被標記貼文數；Actor 無法篩選日期，舊貼文會重複計費
     },
     'facebook': {
         'enabled': False,
@@ -94,6 +98,8 @@ APIFY_ACTORS: Dict[str, Dict[str, str]] = {
         'reel': 'apify/instagram-reel-scraper',
         'story': 'igview-owner/instagram-story-viewer',
         'hashtag': 'apify/instagram-hashtag-scraper',
+        'highlight': 'goat255/instagram-stories-highlights-scraper',
+        'tagged': 'apify/instagram-tagged-scraper',
     },
     'facebook': {
         'profile': 'apify/facebook-pages-scraper',

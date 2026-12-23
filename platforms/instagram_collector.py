@@ -2,13 +2,15 @@
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Type, TypeVar
 
-from config.platform_config import APIFY_ACTORS
+from config.platform_config import APIFY_ACTORS, get_platform_setting
 from core.apify_runner import ActorResult, ApifyRunner
-from core.base_collector import CollectStep, HashtagCollector, Prefetched, UserCollector
-from core.data_models import (
-    ContentType, HashtagPost, MediaItem, MediaType, PlatformType, PlatformUser, SocialPost,
+from core.base_collector import (
+    CollectStep, ExtraCollector, HashtagCollector, Prefetched, UserCollector,
 )
-from core.errors import CollectError
+from core.data_models import (
+    ContentType, HashtagPost, HighlightStory, MediaItem, MediaType, PlatformType, PlatformUser, SocialPost,
+)
+from core.errors import CollectError, FetchError
 from core.options import CollectOptions
 from core.parsing import dump_raw, extract_hashtags, first, parse_datetime
 from lib.logger import get_logger
@@ -107,6 +109,83 @@ class InstagramHashtagCollector(HashtagCollector):
         if post:
             post.hashtag = first(raw, 'hashtag', 'queryHashtag', default=self.hashtags[0])
         return post
+
+
+class InstagramHighlightCollector(ExtraCollector):
+    """
+    精選限時動態
+
+    列出精選幾乎免費，取得內容則按則收費，因此先列出清單，有新的精選才抓取內容。
+    新的精選排在最前面；平常只檢查前 highlight_limit 個，更早的精選以 full 補抓。
+    """
+
+    platform = PlatformType.INSTAGRAM
+    kind = 'highlights'
+    is_story = True
+
+    def fetch(self) -> List[SocialPost]:
+        listed = self._fetch_highlights()
+        limit = None if self.full else get_platform_setting('instagram', 'highlight_limit', 2)
+        missing = [index for index, item in enumerate(listed) if _highlight_id(item) not in self.known_ids]
+        new = [index for index in missing if limit is None or index < limit]
+        logger.info(
+            f"{self.username} 有 {len(listed)} 個精選，{len(missing)} 個尚未收集，本次抓取其中 {len(new)} 個")
+        if not new:
+            return []
+        # Actor 只能指定「前 N 個」，因此抓到最後一個新精選為止
+        stories: List[SocialPost] = []
+        for item in self._fetch_highlights(expand=new[-1] + 1):
+            parsed = parse_highlight(item, self.username)
+            skipped = len(item.get('items') or []) - len(parsed)
+            if skipped or not parsed:
+                # 完全沒有內容的精選不會存入資料庫，因此下次會再嘗試
+                self._errors.append(f"精選「{item.get('title')}」有 {skipped} 則無法辨識，取得 {len(parsed)} 則")
+            stories.extend(parsed)
+        return stories
+
+    def _fetch_highlights(self, expand: int = 0) -> List[Dict[str, Any]]:
+        """expand 為 0 時只列出精選，否則取得前 expand 個精選的內容"""
+        run_input = {
+            'usernames': [self.username],
+            'includeStories': False,
+            'includeHighlights': True,
+            'expandHighlightItems': bool(expand),
+        }
+        if expand:
+            run_input['maxHighlightsPerUser'] = expand
+        result = self.run_actor(ACTORS['highlight'], run_input)
+        account = next((item for item in result.items if item.get('username')), None)
+        if account is None:
+            raise FetchError(result.error or f"{ACTORS['highlight']} 沒有回傳帳號資料")
+        if account.get('highlightsFetchFailed') or not account.get('isAccessible', True):
+            reason = account.get('errorMessage') or account.get('status')
+            raise FetchError(f"{ACTORS['highlight']} 無法取得精選: {reason}")
+        if result.error:
+            self._errors.append(result.error)
+        # 沒有精選時為空清單；欄位不存在表示格式已改變
+        if account.get('highlights') is None:
+            raise FetchError(f"{ACTORS['highlight']} 沒有回傳 highlights 欄位")
+        highlights = [item for item in account['highlights'] if item.get('highlightId')]
+        # 超出範圍的精選即使列出也沒有內容，不可視為抓取失敗
+        return highlights[:expand] if expand else highlights
+
+
+class InstagramTaggedCollector(ExtraCollector):
+    """其他帳號標記了這位使用者的貼文"""
+
+    platform = PlatformType.INSTAGRAM
+    kind = 'tagged'
+
+    @property
+    def media_folder(self) -> str:
+        return f"tagged_{self.username}"
+
+    def fetch(self) -> List[SocialPost]:
+        limit = get_platform_setting('instagram', 'tagged_limit', 5)
+        posts = self.fetch_items(
+            ACTORS['tagged'], {'username': [self.username], 'resultsLimit': limit}, parse_post)
+        # 本人發布的貼文已由每日收集處理
+        return [post for post in posts if post.author_username.lower() != self.username.lower()]
 
 
 def _newer_than(options: CollectOptions) -> Optional[str]:
@@ -208,12 +287,13 @@ def _build_post(cls: Type[P], raw: Dict[str, Any], content_type: ContentType) ->
         media_items=parse_media(raw),
         like_count=raw.get('likesCount', 0),
         comment_count=raw.get('commentsCount', 0),
-        share_count=raw.get('reshareCount') or 0,
+        share_count=first(raw, 'reshareCount', 'sharesCount', default=0),
         view_count=first(raw, 'videoViewCount', 'videoPlayCount', 'igPlayCount', 'playCount', default=0),
         is_pinned=raw.get('isPinned') or False,
         is_promoted=raw.get('isSponsored') or False,
         comments_disabled=first(raw, 'commentsDisabled', 'isCommentsDisabled', default=False),
         location_name=location.get('name') if isinstance(location, dict) else location,
+        location_id=raw.get('locationId'),
         hashtags=hashtags if isinstance(hashtags, list) else extract_hashtags(text),
         mentions=raw.get('mentions') or [],
         created_at=parse_datetime(raw.get('timestamp')),
@@ -270,3 +350,42 @@ def parse_story(raw: Dict[str, Any]) -> Optional[SocialPost]:
         expires_at=created_at + timedelta(days=1) if created_at else None,
         raw_data=dump_raw(raw),
     )
+
+
+def _highlight_id(raw: Dict[str, Any]) -> str:
+    """去除 "highlight:" 前綴"""
+    return str(raw['highlightId']).split(':')[-1]
+
+
+def parse_highlight(raw: Dict[str, Any], username: str) -> List[HighlightStory]:
+    """將一個精選拆成多則限時動態；略過缺少 ID 或媒體的項目"""
+    # 各則存成獨立的資料列，因此附上精選本身的資訊
+    highlight = {key: value for key, value in raw.items() if key != 'items'}
+    stories = []
+    for item in raw.get('items') or []:
+        if not isinstance(item, dict) or not item.get('id'):
+            continue
+        url = first(item, 'videoUrl', 'imageUrl')
+        if not url:
+            continue
+        is_video = bool(item.get('videoUrl'))
+        stories.append(HighlightStory(
+            platform=PlatformType.INSTAGRAM,
+            post_id=str(item['id']).split('_')[0],  # 與 social_stories 的 ID 一致
+            content_type=ContentType.STORY,
+            author_id='',
+            author_username=username,
+            highlight_id=_highlight_id(raw),
+            highlight_title=raw.get('title'),
+            media_items=[MediaItem(
+                media_type=MediaType.VIDEO if is_video else MediaType.IMAGE,
+                url=url,
+                thumbnail_url=item.get('imageUrl') if is_video else None,
+                width=item.get('originalWidth'),
+                height=item.get('originalHeight'),
+                has_audio=item.get('hasAudio') if is_video else None,
+            )],
+            created_at=parse_datetime(item.get('takenAt')),
+            raw_data=dump_raw({**item, 'highlight': highlight}),
+        ))
+    return stories
