@@ -69,7 +69,11 @@ class TwitterCollector(UserCollector):
 
 
 class TwitterHashtagCollector(HashtagCollector):
-    """搜尋 hashtag 推文，支援時間範圍（results_limit 為每個 hashtag 的上限）"""
+    """
+    以關鍵字搜尋推文，支援時間範圍（results_limit 為每個 hashtag 的上限）
+
+    查詢不加 #：多數推文只提到名稱而沒有加標籤，加上 # 會漏掉大部分結果。
+    """
 
     platform = PlatformType.TWITTER
     detect_image_extension = True
@@ -95,7 +99,7 @@ def build_search_term(term: str, newer_than: Optional[str], older_than: Optional
 
 def build_hashtag_query(tag: str, start_date: Optional[str], end_date: Optional[str]) -> str:
     """時間條件使用 UTC 秒數；since/until 只能指定日期，結果會超出範圍約一天"""
-    query = f'#{tag}'
+    query = tag
     for operator, date in (('since_time', start_date), ('until_time', end_date)):
         if date:
             query += f' {operator}:{int(parse_date(date).replace(tzinfo=timezone.utc).timestamp())}'

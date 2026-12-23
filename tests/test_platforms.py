@@ -180,7 +180,7 @@ def test_twitter_hashtag_post():
 
 
 def test_twitter_hashtag_search_uses_exact_utc_range():
-    queries = ['#a since_time:1796083200 until_time:1796256000', '#b since_time:1796083200 until_time:1796256000']
+    queries = ['a since_time:1796083200 until_time:1796256000', 'b since_time:1796083200 until_time:1796256000']
     actor = APIFY_ACTORS['twitter']['hashtag']
     runner = FakeRunner({actor: [make_found_tweet('1'), {'type': 'user', 'id': '2'}]})
     result = create_hashtag_collector('twitter', 'a,b', runner=runner, results_limit=30).collect_hashtag(
