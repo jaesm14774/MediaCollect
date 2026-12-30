@@ -55,7 +55,7 @@ A result is therefore successful, partial (`success` with a non-empty `errors`) 
 
 ### Prefetching in a batch
 
-Some actors charge for every start. A `UserCollector` can override `prefetch()` to fetch such content for all users in one run; `collect_batch()` calls it before the first user and passes each user's `ActorResult` along with the task, also to child processes. `run_actor()` then returns the prefetched result instead of calling the actor, so parsing and error handling stay the same. Instagram stories work this way. If the run fails, the story step is recorded as failed for every user, whose result is then partial, and is not retried one by one, which would cost far more.
+Some actors charge for every start. A `UserCollector` can override `prefetch()` to fetch such content for all users in one run; `collect_batch()` calls it before the first user and passes each user's `ActorResult` along with the task, also to child processes. `run_actor()` then returns the prefetched result instead of calling the actor, so parsing and error handling stay the same. Instagram stories work this way. An error that names one account (`ActorResult.user_errors`) is recorded for that user only. If the run itself fails, the story step is recorded as failed for every user, whose result is then partial, and is not retried one by one, which would cost far more.
 
 ### Extras
 

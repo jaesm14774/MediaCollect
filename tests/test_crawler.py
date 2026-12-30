@@ -7,7 +7,7 @@ import pytest
 import main
 from config.platform_config import APIFY_ACTORS, PLATFORM_SETTINGS
 from core import batch
-from core.apify_runner import ActorResult
+from core.apify_runner import ActorResult, classify
 from core.batch import Outcome
 from core.errors import FetchError, UnsupportedPlatformError
 from lib.media_downloader import DownloadStatus
@@ -173,6 +173,33 @@ def test_partial_story_run_keeps_items_and_reports_the_error(make_crawler, monke
     _, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann', 'bob'])
     assert outcomes['ann'].story_count == 1
     assert all('timed out' in item.errors[0] for item in outcomes.values())
+
+
+def story_error(**fields):
+    """限時動態 Actor 對單一帳號抓取失敗時回傳的項目"""
+    return {'mediaType': 'error', 'storiesCount': 0, 'error': 'Server error', 'success': False, **fields}
+
+
+def test_story_error_of_one_account_does_not_affect_others(make_crawler, monkeypatch):
+    stories = classify(IG['story'], 'SUCCEEDED', [story('S1', 'ann'), story_error(username='Bob')])
+    crawler, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann', 'bob', 'cat'])
+    assert outcomes['ann'].story_count == 1
+    assert not outcomes['ann'].errors and not outcomes['cat'].errors
+    assert outcomes['bob'].is_partial and 'Server error' in outcomes['bob'].errors[0]
+
+
+def test_aborted_story_run_is_reported_for_everyone(make_crawler, monkeypatch):
+    stories = classify(IG['story'], 'TIMED-OUT', [story('S1', 'ann'), story_error(username='bob')])
+    _, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann', 'bob', 'cat'])
+    assert all('TIMED-OUT' in outcomes[name].errors[0] for name in ('ann', 'bob', 'cat'))
+    assert [name for name in outcomes if 'Server error' in outcomes[name].errors[0]] == ['bob']
+
+
+@pytest.mark.parametrize('fields', [{}, {'username': 'renamed'}])
+def test_story_error_without_a_known_account_is_reported_for_everyone(make_crawler, monkeypatch, fields):
+    stories = classify(IG['story'], 'SUCCEEDED', [story_error(**fields)])
+    _, outcomes = collect_instagram_batch(make_crawler, monkeypatch, stories, ['ann', 'bob'])
+    assert all('Server error' in outcomes[name].errors[0] for name in ('ann', 'bob'))
 
 
 def test_stories_of_unknown_accounts_are_reported(make_crawler, monkeypatch):

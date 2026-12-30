@@ -200,7 +200,8 @@ def _fetch_stories_of(usernames: List[str], runner: ApifyRunner) -> Dict[str, Ac
     """
     以一次執行抓取多位使用者的限時動態，再依帳號分開
 
-    無法判斷錯誤屬於哪個帳號，因此記在每一位使用者上。失敗時不改為逐一抓取，否則啟動費會乘上帳號數。
+    指明帳號的錯誤只記在該帳號，其餘（例如執行逾時）可能影響任何人，因此記在每一位使用者上。
+    失敗時不改為逐一抓取，否則啟動費會乘上帳號數。
     """
     try:
         run = runner.run(ACTORS['story'], {'usernames': usernames})
@@ -219,12 +220,22 @@ def _fetch_stories_of(usernames: List[str], runner: ApifyRunner) -> Dict[str, Ac
         else:
             unmatched += 1
 
-    errors = [run.error] if run.error else []
+    shared = [run.shared_error] if run.shared_error else []
+    shared += [f"{error}（{user}）" for user, error in run.user_errors.items() if user not in items]
     if unmatched:
-        errors.append(f"{ACTORS['story']} 有 {unmatched} 筆無法對應到帳號")
-    error = '; '.join(errors) or None
-    logger.info(f"批次抓取 {len(usernames)} 個帳號的限時動態: {len(run.items)} 筆")
-    return {name: ActorResult(items=items[name.lower()], error=error) for name in usernames}
+        shared.append(f"{ACTORS['story']} 有 {unmatched} 筆無法對應到帳號")
+
+    failed = [name for name in usernames if name.lower() in run.user_errors]
+    logger.info(
+        f"批次抓取 {len(usernames)} 個帳號的限時動態: {len(run.items)} 筆"
+        + (f"，失敗帳號: {', '.join(failed)}" if failed else ''))
+
+    results = {}
+    for name in usernames:
+        own = run.user_errors.get(name.lower())
+        errors = shared + ([own] if own else [])
+        results[name] = ActorResult(items=items[name.lower()], error='; '.join(errors) or None)
+    return results
 
 
 # ============================================================================
