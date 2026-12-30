@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from apify_client import ApifyClient
 
@@ -36,9 +36,20 @@ def is_quota_error(error: Exception) -> bool:
 
 @dataclass
 class ActorResult:
-    """Actor 執行結果；error 不為 None 時，items 可能只是部分資料"""
+    """
+    Actor 執行結果；error 不為 None 時，items 可能只是部分資料
+
+    error 包含全部錯誤。一次抓取多個帳號時，可改用 user_errors（只影響該帳號）
+    與 shared_error（無法歸給特定帳號，例如執行逾時）。
+    """
     items: List[Dict[str, Any]] = field(default_factory=list)
     error: Optional[str] = None
+    user_errors: Dict[str, str] = field(default_factory=dict)  # {小寫帳號名稱: 錯誤}
+    shared_error: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not self.user_errors:
+            self.shared_error = self.error
 
 
 class TokenPool:
@@ -132,7 +143,8 @@ class ApifyRunner:
 
 def classify(actor_id: str, status: Optional[str], raw_items: List[Any]) -> ActorResult:
     """將資料集內容分為有效資料、可忽略的狀態訊息與錯誤"""
-    items, errors = [], []
+    items: List[Dict[str, Any]] = []
+    errors: List[Tuple[str, str]] = []  # (小寫帳號名稱, 訊息)；沒有指明帳號時名稱為空字串
     for item in raw_items:
         if not isinstance(item, dict):
             continue
@@ -140,14 +152,26 @@ def classify(actor_id: str, status: Optional[str], raw_items: List[Any]) -> Acto
         if code or item.get('type') == 'error':
             if code not in _EMPTY_CODES:
                 detail = item.get('errorDescription') or item.get('errorMessage') or item.get('message')
-                errors.append(': '.join(str(part) for part in (code or 'error', detail) if part))
+                message = ': '.join(str(part) for part in (code or 'error', detail) if part)
+                errors.append((str(item.get('username') or '').lower(), message))
         elif item.get('type') not in ('status', 'notice'):
             items.append(item)
 
     if status != 'SUCCEEDED':
-        errors.insert(0, f"執行狀態 {status}")
-    error = f"{actor_id} 回報錯誤: {'; '.join(dict.fromkeys(errors))}" if errors else None
-    return ActorResult(items=items, error=error)
+        errors.insert(0, ('', f"執行狀態 {status}"))
+
+    def describe(messages: List[str]) -> Optional[str]:
+        return f"{actor_id} 回報錯誤: {'; '.join(dict.fromkeys(messages))}" if messages else None
+
+    return ActorResult(
+        items=items,
+        error=describe([message for _, message in errors]),
+        user_errors={
+            user: describe([message for name, message in errors if name == user])
+            for user in dict.fromkeys(name for name, _ in errors if name)
+        },
+        shared_error=describe([message for name, message in errors if not name]),
+    )
 
 
 @lru_cache(maxsize=1)
